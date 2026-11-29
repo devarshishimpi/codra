@@ -11,6 +11,7 @@ export type {
   AuthorizeResult,
   QuotaCheckInput,
   QuotaResult,
+  HealthProbesPort,
 } from "./ports";
 // Exported so an app embedding this router can reuse the same guards on its own routes.
 export { requirePermission, requireQuota } from "./middleware/authorize";

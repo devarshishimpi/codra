@@ -1,8 +1,35 @@
-import { createSharedApiDeps } from "@codraoss/api";
+import { createSharedApiDeps, type HealthProbesPort } from "@codraoss/api";
 import { getOrFetchRawDiffForCompletedJob } from "@codraoss/core";
+import { queryRows } from "@codraoss/db/client";
 import type { NodeAppBindings } from "./env";
 import { logger } from "@codraoss/api/logger";
 import { createReviewRuntime } from "./runtime";
+
+const nodeHealthProbes = new WeakMap<NodeAppBindings, HealthProbesPort>();
+
+function getNodeHealthProbes(env: NodeAppBindings): HealthProbesPort {
+  const existing = nodeHealthProbes.get(env);
+  if (existing) {
+    return existing;
+  }
+
+  const db = {
+    HYPERDRIVE: env.DATABASE_CONFIG,
+    APP_KV: env.APP_KV,
+    workerMode: false as const,
+  };
+  const probes: HealthProbesPort = {
+    database: async () => {
+      await queryRows(db, "SELECT 1");
+    },
+    kv: () =>
+      env.PING_REDIS
+        ? env.PING_REDIS()
+        : env.APP_KV.get("__health_check__").then(() => undefined),
+  };
+  nodeHealthProbes.set(env, probes);
+  return probes;
+}
 
 export function createNodeApiDeps(env: NodeAppBindings) {
   return createSharedApiDeps({
@@ -55,5 +82,6 @@ export function createNodeApiDeps(env: NodeAppBindings) {
     githubAppId: env.GITHUB_APP_ID,
     githubAppWebhookSecret: env.GITHUB_APP_WEBHOOK_SECRET,
     llmConfigEncryptionKey: env.LLM_CONFIG_ENCRYPTION_KEY,
+    health: getNodeHealthProbes(env),
   });
 }

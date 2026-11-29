@@ -11,8 +11,9 @@ export function profileSampling(model: string): ModelSamplingConfig | undefined 
 }
 
 /**
- * A profile's Gemini thinking budget in tokens: "off" is 0, a number is used as is, and "auto" (or no
- * profile) is Codra's default derived from the answer budget.
+ * A profile's Gemini thinking budget in tokens: "off" is 0, a number is used as is, and "auto",
+ * string effort labels ("low" / "medium" / "high" used by OpenAI profiles), or no profile fall
+ * back to Codra's default derived from the answer budget.
  */
 export function geminiThinkingBudget(
   sampling: ModelSamplingConfig | undefined,

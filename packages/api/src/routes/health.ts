@@ -6,25 +6,58 @@ const PROBE_TIMEOUT_MS = 2000;
 
 type CheckResult = { status: "ok" } | { status: "failed"; error: string };
 
+class ProbeTimeoutError extends Error {
+  constructor() {
+    super("timeout");
+    this.name = "ProbeTimeoutError";
+  }
+}
+
+// Coalesce concurrent/hanging calls per probe function so repeated readiness polls during an outage
+// do not stack queries on the DB pool or Redis client while an earlier call is still pending.
+const activeProbes = new WeakMap<() => Promise<void>, Promise<void>>();
+
+function getOrStartProbe(run: () => Promise<void>): Promise<void> {
+  const existing = activeProbes.get(run);
+  if (existing) {
+    return existing;
+  }
+
+  const op = Promise.resolve().then(() => run());
+  op.catch(() => {});
+  const tracked = op.finally(() => {
+    if (activeProbes.get(run) === tracked) {
+      activeProbes.delete(run);
+    }
+  });
+  // Silence unhandled rejections if the underlying probe fails after the request timed out.
+  tracked.catch(() => {});
+  activeProbes.set(run, tracked);
+  return tracked;
+}
+
 async function probe(name: string, run: () => Promise<void>): Promise<CheckResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      run(),
+      getOrStartProbe(run),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("timeout")), PROBE_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new ProbeTimeoutError()), PROBE_TIMEOUT_MS);
+        (timer as unknown as { unref?: () => void }).unref?.();
       }),
     ]);
     return { status: "ok" };
   } catch (error) {
     // The raw message can carry a host name or connection string, so neither the body nor the log gets it.
-    const message = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: unknown } | null)?.code;
     logger.warn(`Readiness probe failed: ${name}`, {
       error: error instanceof Error ? error.name : "unknown",
       ...(typeof code === "string" ? { code } : {}),
     });
-    return { status: "failed", error: message === "timeout" ? "timeout" : "unreachable" };
+    return {
+      status: "failed",
+      error: error instanceof ProbeTimeoutError ? "timeout" : "unreachable",
+    };
   } finally {
     clearTimeout(timer);
   }

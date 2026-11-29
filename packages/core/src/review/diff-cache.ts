@@ -21,6 +21,31 @@ export function incrementalDiffCacheKey(
   return `diff:${jobId}:${previousCommitSha}..${newHeadSha}`;
 }
 
+async function getOrFetchCachedDiff(
+  env: Pick<ReviewRuntime, "kv">,
+  cacheKey: string,
+  fetchDiff: () => Promise<string>,
+  cacheFailureMessage: string,
+): Promise<string> {
+  const cached = await env.kv.get(cacheKey);
+  if (cached != null) {
+    return cached;
+  }
+
+  const rawDiff = await fetchDiff();
+  try {
+    await env.kv.put(cacheKey, rawDiff, {
+      expirationTtl: DIFF_CACHE_TTL_SECONDS,
+    });
+  } catch (error) {
+    logger.warn(
+      cacheFailureMessage,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  }
+  return rawDiff;
+}
+
 export async function getDiffFiles(
   env: Pick<ReviewRuntime, "kv">,
   job: { id: string; owner: string; repo: string; prNumber: number },
@@ -28,26 +53,12 @@ export async function getDiffFiles(
   config: RepoConfig,
   maxFiles: number = reviewMaxFilesRange.default,
 ): Promise<{ files: FileDiff[]; skipped: number }> {
-  const cacheKey = diffCacheKey(job.id);
-  let rawDiff = await env.kv.get(cacheKey);
-
-  if (!rawDiff) {
-    rawDiff = await github.getPullRequestDiff(
-      job.owner,
-      job.repo,
-      job.prNumber,
-    );
-    try {
-      await env.kv.put(cacheKey, rawDiff, {
-        expirationTtl: DIFF_CACHE_TTL_SECONDS,
-      });
-    } catch (error) {
-      logger.warn(
-        `Failed to cache PR diff for job ${job.id}; it will be re-fetched on the next phase`,
-        error instanceof Error ? error : new Error(String(error)),
-      );
-    }
-  }
+  const rawDiff = await getOrFetchCachedDiff(
+    env,
+    diffCacheKey(job.id),
+    () => github.getPullRequestDiff(job.owner, job.repo, job.prNumber),
+    `Failed to cache PR diff for job ${job.id}; it will be re-fetched on the next phase`,
+  );
 
   return filterReviewableFiles(
     parseUnifiedDiff(rawDiff, config.review),
@@ -61,6 +72,10 @@ export async function getDiffFiles(
  * synchronize events. Uses the same reviewable-file filtering and cache
  * handling as getDiffFiles, under a key that includes both SHAs so it never
  * shares an entry with the full PR diff.
+ *
+ * Note: Because this returns only the commit-to-commit diff, callers must still
+ * supply PR-level context separately (PR title, PR description, and suppressed
+ * findings).
  */
 export async function getIncrementalDiffFiles(
   env: Pick<ReviewRuntime, "kv">,
@@ -71,31 +86,22 @@ export async function getIncrementalDiffFiles(
   newHeadSha: string,
   maxFiles: number = reviewMaxFilesRange.default,
 ): Promise<{ files: FileDiff[]; skipped: number }> {
-  const cacheKey = incrementalDiffCacheKey(
-    job.id,
-    previousCommitSha,
-    newHeadSha,
-  );
-  let rawDiff = await env.kv.get(cacheKey);
-
-  if (!rawDiff) {
-    rawDiff = await github.getCompareDiff(
-      job.owner,
-      job.repo,
-      previousCommitSha,
-      newHeadSha,
-    );
-    try {
-      await env.kv.put(cacheKey, rawDiff, {
-        expirationTtl: DIFF_CACHE_TTL_SECONDS,
-      });
-    } catch (error) {
-      logger.warn(
-        `Failed to cache incremental diff for job ${job.id}; it will be re-fetched on the next phase`,
-        error instanceof Error ? error : new Error(String(error)),
-      );
-    }
+  if (!previousCommitSha?.trim() || !newHeadSha?.trim()) {
+    throw new Error("Incremental diff requires non-empty commit SHAs");
   }
+
+  const rawDiff = await getOrFetchCachedDiff(
+    env,
+    incrementalDiffCacheKey(job.id, previousCommitSha, newHeadSha),
+    () =>
+      github.getCompareDiff(
+        job.owner,
+        job.repo,
+        previousCommitSha,
+        newHeadSha,
+      ),
+    `Failed to cache incremental diff for job ${job.id}; it will be re-fetched on the next phase`,
+  );
 
   return filterReviewableFiles(
     parseUnifiedDiff(rawDiff, config.review),
@@ -115,25 +121,11 @@ export async function getOrFetchRawDiffForCompletedJob(
   },
   github: Pick<ReviewGitProvider, "getCompareDiff">,
 ): Promise<string> {
-  const cacheKey = diffCacheKey(job.id);
-  const cached = await env.kv.get(cacheKey);
-  if (cached) return cached;
-
-  const rawDiff = await github.getCompareDiff(
-    job.owner,
-    job.repo,
-    job.baseSha,
-    job.commitSha,
+  return getOrFetchCachedDiff(
+    env,
+    diffCacheKey(job.id),
+    () =>
+      github.getCompareDiff(job.owner, job.repo, job.baseSha, job.commitSha),
+    `Failed to cache reconstructed diff for job ${job.id}`,
   );
-  try {
-    await env.kv.put(cacheKey, rawDiff, {
-      expirationTtl: DIFF_CACHE_TTL_SECONDS,
-    });
-  } catch (error) {
-    logger.warn(
-      `Failed to cache reconstructed diff for job ${job.id}`,
-      error instanceof Error ? error : new Error(String(error)),
-    );
-  }
-  return rawDiff;
 }

@@ -51,6 +51,13 @@ const reviewQueue = new Queue("codra-reviews", { connection: redisClient });
 const stubs = {
   SESSION_STORE: new RedisSessionStore(redisClient),
   APP_KV: new RedisKVAdapter(redisClient),
+  PING_REDIS: async () => {
+    // Fail fast when disconnected instead of queueing commands on ioredis's offlineQueue.
+    if (redisClient.status !== "ready") {
+      throw new Error(`Redis client not ready (${redisClient.status})`);
+    }
+    await redisClient.ping();
+  },
   REVIEW_QUEUE: new RedisQueueAdapter(reviewQueue),
   REVIEW_ORCHESTRATOR: undefined as NodeOrchestrator | undefined,
 };
