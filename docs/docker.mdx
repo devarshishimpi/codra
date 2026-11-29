@@ -155,7 +155,7 @@ docker run -d \
 Codra exposes two health endpoints:
 
 * `GET /health` is the liveness probe. It returns HTTP `200 OK` while the process is up and does not touch PostgreSQL or Redis.
-* `GET /health/ready` is the readiness probe. It runs `SELECT 1` against PostgreSQL and reads a key from Redis (Workers KV on Cloudflare), each with a 2 second timeout. It returns `200` when both answer, and `503` with a JSON body when one does not:
+* `GET /health/ready` is the readiness probe. It runs `SELECT 1` on Node (`SELECT clock_timestamp()` on Workers Hyperdrive to bypass edge SQL caching) against PostgreSQL and `PING` on Redis (a `get` of `__health_check__` on Workers KV), each with a 2 second timeout. It returns `200` when both answer, and `503` with a JSON body when one does not:
 
 ```json
 {
@@ -168,15 +168,23 @@ Codra exposes two health endpoints:
 }
 ```
 
-The `error` field is `timeout` or `unreachable`; the server log records only the error name and code, never the connection details. The `docker-compose.yml` health check calls `/health/ready`, so a container whose database or Redis is down is reported unhealthy. For Kubernetes, point the readiness probe at the same path:
+The `error` field is `timeout` or `unreachable`; the server log records only the error name and code, never the connection details. The `docker-compose.yml` health check calls `/health/ready`, so a container whose database or Redis is down is reported unhealthy (keep in mind that auto-restart supervisors acting on Docker health will restart the container during an external dependency outage). For Kubernetes, keep `livenessProbe` on `/health` and point `readinessProbe` at `/health/ready` with `timeoutSeconds` greater than the 2 second probe deadline:
 
 ```yaml
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 3000
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  timeoutSeconds: 3
 readinessProbe:
   httpGet:
     path: /health/ready
     port: 3000
   initialDelaySeconds: 10
   periodSeconds: 15
+  timeoutSeconds: 3
 ```
 
 ```bash

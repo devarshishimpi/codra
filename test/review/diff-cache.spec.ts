@@ -106,6 +106,7 @@ describe("getIncrementalDiffFiles", () => {
     );
 
     expect(result.files).toHaveLength(1);
+    expect(result.skipped).toBe(1);
   });
 
   it("caches the raw diff with the shared TTL and reuses it on the next call", async () => {
@@ -184,5 +185,49 @@ describe("getIncrementalDiffFiles", () => {
     );
 
     expect(result.files.map((file) => file.path)).toEqual(["src/ok.ts"]);
+  });
+
+  it("caches an empty diff without re-fetching on subsequent calls", async () => {
+    const kv = makeKv();
+    const github = {
+      getCompareDiff: vi.fn(async () => ""),
+    };
+
+    const first = await getIncrementalDiffFiles(
+      { kv },
+      job,
+      github,
+      config,
+      "aaa111",
+      "bbb222",
+    );
+    const second = await getIncrementalDiffFiles(
+      { kv },
+      job,
+      github,
+      config,
+      "aaa111",
+      "bbb222",
+    );
+
+    expect(first).toEqual({ files: [], skipped: 0 });
+    expect(second).toEqual({ files: [], skipped: 0 });
+    expect(github.getCompareDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects empty commit SHAs before calling getCompareDiff or caching", async () => {
+    const kv = makeKv();
+    const github = {
+      getCompareDiff: vi.fn(async () => ""),
+    };
+
+    await expect(
+      getIncrementalDiffFiles({ kv }, job, github, config, "", "bbb222"),
+    ).rejects.toThrow(/non-empty commit SHAs/i);
+    await expect(
+      getIncrementalDiffFiles({ kv }, job, github, config, "aaa111", "  "),
+    ).rejects.toThrow(/non-empty commit SHAs/i);
+    expect(github.getCompareDiff).not.toHaveBeenCalled();
+    expect(kv.get).not.toHaveBeenCalled();
   });
 });

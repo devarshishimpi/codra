@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelProfileSchema, type ModelSamplingConfig } from "@codraoss/schema";
+import { ModelRegistryService } from "../../src/registry/service";
 import {
   isOpenAIReasoningModel,
+  reasoningEffortFor,
   reviewWithOpenAI,
   callOpenAi,
 } from "../../src/providers/openai";
@@ -225,6 +228,103 @@ describe("OpenAI provider adapter", () => {
       expect(messages[0].content).toContain("You are a code reviewer.");
       expect(messages[1].role).toBe("user");
       expect(messages[1].content).toContain("Review this pull request diff.");
+    });
+  });
+
+  describe("reasoning_effort from profile thinkingBudget", () => {
+    function stubProfile(
+      model: string,
+      thinkingBudget?: ModelSamplingConfig["thinkingBudget"],
+    ) {
+      const profile =
+        thinkingBudget === undefined
+          ? undefined
+          : ModelProfileSchema.parse({
+              id: model,
+              provider: "openai",
+              displayName: model,
+              sampling: { temperature: 0.7, thinkingBudget },
+              prompts: {},
+              schema: {},
+              limits: {},
+              verification: {},
+            });
+
+      vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue(
+        profile,
+      );
+    }
+
+    async function requestBodyFor(
+      model: string,
+      thinkingBudget?: ModelSamplingConfig["thinkingBudget"],
+    ) {
+      stubProfile(model, thinkingBudget);
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(mockOpenAiResponse());
+
+      try {
+        await callOpenAi(
+          {
+            apiKey: "test-api-key",
+            baseUrl: "https://api.openai.com/v1",
+            providerName: "OpenAI",
+          },
+          model,
+          input,
+        );
+
+        return getRequestBody(fetchSpy);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    }
+
+    it("maps numeric budgets at the 3000 and 10000 boundaries", () => {
+      expect(reasoningEffortFor(0)).toBe("low");
+      expect(reasoningEffortFor(3000)).toBe("low");
+      expect(reasoningEffortFor(3001)).toBe("medium");
+      expect(reasoningEffortFor(10000)).toBe("medium");
+      expect(reasoningEffortFor(10001)).toBe("high");
+    });
+
+    it("passes low, medium, and high through and ignores off, auto, undefined, and invalid numbers", () => {
+      expect(reasoningEffortFor("low")).toBe("low");
+      expect(reasoningEffortFor("medium")).toBe("medium");
+      expect(reasoningEffortFor("high")).toBe("high");
+      expect(reasoningEffortFor("off")).toBeUndefined();
+      expect(reasoningEffortFor("auto")).toBeUndefined();
+      expect(reasoningEffortFor(undefined)).toBeUndefined();
+      expect(reasoningEffortFor(-1)).toBeUndefined();
+      expect(reasoningEffortFor(Number.NaN)).toBeUndefined();
+      expect(reasoningEffortFor(Number.POSITIVE_INFINITY)).toBeUndefined();
+    });
+
+    it("sends reasoning_effort for supported reasoning models with numeric budgets including 0", async () => {
+      expect((await requestBodyFor("o3-mini", 20000)).reasoning_effort).toBe("high");
+      expect((await requestBodyFor("o4-mini", 5000)).reasoning_effort).toBe("medium");
+      expect((await requestBodyFor("o3", 1000)).reasoning_effort).toBe("low");
+      expect((await requestBodyFor("o3", 0)).reasoning_effort).toBe("low");
+    });
+
+    it("parses and passes through low, medium, and high string budgets via ModelProfileSchema", async () => {
+      expect((await requestBodyFor("gpt-6", "low")).reasoning_effort).toBe("low");
+      expect((await requestBodyFor("gpt-6", "medium")).reasoning_effort).toBe("medium");
+      expect((await requestBodyFor("gpt-6", "high")).reasoning_effort).toBe("high");
+    });
+
+    it("omits reasoning_effort when unconfigured, off, or auto", async () => {
+      expect(await requestBodyFor("o3")).not.toHaveProperty("reasoning_effort");
+      expect(await requestBodyFor("o3", "auto")).not.toHaveProperty("reasoning_effort");
+      expect(await requestBodyFor("o3", "off")).not.toHaveProperty("reasoning_effort");
+    });
+
+    it("does not send reasoning_effort to standard models or legacy o1-mini/o1-preview", async () => {
+      expect(await requestBodyFor("gpt-4o", 20000)).not.toHaveProperty("reasoning_effort");
+      expect(await requestBodyFor("gpt-4o", "high")).not.toHaveProperty("reasoning_effort");
+      expect(await requestBodyFor("o1-mini", 20000)).not.toHaveProperty("reasoning_effort");
+      expect(await requestBodyFor("o1-preview", "high")).not.toHaveProperty("reasoning_effort");
     });
   });
 });

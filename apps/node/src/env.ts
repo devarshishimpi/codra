@@ -11,6 +11,7 @@ export interface NodeAppBindings {
   SESSION_STORE: SessionStore;
   IDENTITY_PROVIDER?: IdentityProvider;
   APP_KV: KeyValueStore;
+  PING_REDIS?: () => Promise<void>;
   REVIEW_QUEUE: QueueProducer<ReviewJobMessage>;
   REVIEW_ORCHESTRATOR?: JobOrchestrator;
 
@@ -35,6 +36,7 @@ export interface NodeAppBindings {
 export function createNodeEnv(stubs: {
   SESSION_STORE: SessionStore;
   APP_KV: KeyValueStore;
+  PING_REDIS?: () => Promise<void>;
   REVIEW_QUEUE: QueueProducer<ReviewJobMessage>;
   REVIEW_ORCHESTRATOR?: JobOrchestrator;
 }): NodeAppBindings {

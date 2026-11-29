@@ -38,6 +38,7 @@ export interface PlatformDeps {
   cfAccountId?: string;
   checkQuota?: ((input: QuotaCheckInput) => Promise<QuotaResult>) | null;
   authz?: AuthzPort;
+  health?: HealthProbesPort;
 }
 
 import type {
@@ -46,6 +47,7 @@ import type {
   QuotaCheckInput,
   QuotaResult,
   AuthzPort,
+  HealthProbesPort,
 } from "./ports";
 import type {
   SessionStore,
@@ -201,12 +203,11 @@ export function createSharedApiDeps(p: PlatformDeps): ApiRouterDeps {
           ? createDefaultQuotaChecker(p.kv)
           : undefined,
     authz: p.authz,
-    health: {
+    health: p.health ?? {
       database: async () => {
         await queryRows(p.db, "SELECT 1");
       },
-      // A missing key resolves to null; only an unreachable store throws. Redis (Node) answers a GET
-      // like a PING, and a Workers KV read of an absent key is cheap.
+      // A missing key resolves to null; only an unreachable store throws.
       kv: async () => {
         await p.kv.get("__health_check__");
       },

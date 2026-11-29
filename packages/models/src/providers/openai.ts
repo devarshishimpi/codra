@@ -40,18 +40,31 @@ export function isOpenAIReasoningModel(model: string): boolean {
   );
 }
 
+export type OpenAIReasoningEffort = "low" | "medium" | "high";
+
 /**
  * Maps a profile's thinking budget to OpenAI's `reasoning_effort`. Numbers above 10000 tokens are
  * "high", above 3000 "medium", anything else "low"; "low", "medium" and "high" pass through. "off",
- * "auto" and no budget return undefined, so the parameter is left out.
+ * "auto", invalid numbers, and no budget return undefined, so the parameter is left out.
  */
 export function reasoningEffortFor(
   thinkingBudget: ModelSamplingConfig["thinkingBudget"] | undefined,
-): "low" | "medium" | "high" | undefined {
+): OpenAIReasoningEffort | undefined {
   if (typeof thinkingBudget === "number") {
-    return thinkingBudget > 10000 ? "high" : thinkingBudget > 3000 ? "medium" : "low";
+    if (!Number.isFinite(thinkingBudget) || thinkingBudget < 0) {
+      return undefined;
+    }
+    return thinkingBudget > 10000
+      ? "high"
+      : thinkingBudget > 3000
+        ? "medium"
+        : "low";
   }
-  if (thinkingBudget === "low" || thinkingBudget === "medium" || thinkingBudget === "high") {
+  if (
+    thinkingBudget === "low" ||
+    thinkingBudget === "medium" ||
+    thinkingBudget === "high"
+  ) {
     return thinkingBudget;
   }
   return undefined;
@@ -163,6 +176,14 @@ export async function reviewWithOpenAI(
       : outputCeiling;
 
   const isReasoning = isOpenAIReasoningModel(model);
+  // o1-mini and o1-preview reject `reasoning_effort` with HTTP 400 on OpenAI's API.
+  const supportsReasoningEffort =
+    isReasoning &&
+    !lowerModel.startsWith("o1-mini") &&
+    !lowerModel.startsWith("o1-preview");
+  const reasoningEffort = supportsReasoningEffort
+    ? reasoningEffortFor(sampling?.thinkingBudget)
+    : undefined;
 
   const bodyPayload: Record<string, unknown> = {
     model,
@@ -174,13 +195,9 @@ export async function reviewWithOpenAI(
       ? { max_completion_tokens: effectiveCeiling }
       : { temperature, max_tokens: effectiveCeiling }),
     ...(sampling?.topP !== undefined && !isReasoning ? { top_p: sampling.topP } : {}),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     response_format: { type: "json_object" },
   };
-
-  if (isReasoning) {
-    const effort = reasoningEffortFor(sampling?.thinkingBudget);
-    if (effort) bodyPayload.reasoning_effort = effort;
-  }
 
   if (isZai) {
     bodyPayload.thinking = { type: "disabled" };
