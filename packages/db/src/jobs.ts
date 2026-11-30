@@ -105,9 +105,19 @@ export async function insertJob(
           config_snapshot,
           head_ref,
           base_ref,
-          retry_of_job_id
+          retry_of_job_id,
+          review_round
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8::text::jsonb, $9, $10, $11::uuid)
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7, 'queued', $8::text::jsonb, $9, $10, $11::uuid,
+          (
+            SELECT COUNT(*)::int + 1
+            FROM jobs
+            WHERE repository_id = $1
+              AND pr_number = $2
+              AND status IN ('done', 'failed')
+          )
+        )
         RETURNING *
       )
       SELECT i.*, r.owner, r.repo, r.installation_id

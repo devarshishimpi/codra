@@ -47,6 +47,7 @@ export function makeJob(
     createdAt: ISO, updatedAt: ISO, startedAt: null, finishedAt: null,
     errorMessage: null, steps: [], checkRunId: null, configSnapshot: null,
     ...overrides,
+    reviewRound: overrides.reviewRound ?? 1,
   };
 }
 
