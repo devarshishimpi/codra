@@ -256,6 +256,7 @@ export const jobSummarySchema = z.object({
   checkRunId: coerceNumberSchema.nullable().optional(),
   configSnapshot: repoConfigSchema.nullable().optional(),
   retryOfJobId: z.uuid().nullable().optional(),
+  reviewRound: z.number().int().positive().default(1),
 });
 
 export const jobsQuerySchema = z.object({

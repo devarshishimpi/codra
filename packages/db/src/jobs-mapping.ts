@@ -55,6 +55,7 @@ export type JobRow = {
   summary_markdown: string | null;
   review_id: number | null;
   retry_of_job_id: string | null;
+  review_round?: number | null;
   summary_model: string | null;
   overall_confidence_score: number | null;
   steps: JobStep[] | string | null;
@@ -150,6 +151,7 @@ export function mapJob(row: JobRow) {
         )
       : null,
     retryOfJobId: row.retry_of_job_id,
+    reviewRound: row.review_round ?? 1,
     workflowInstanceId: row.workflow_instance_id,
   });
 }

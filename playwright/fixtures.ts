@@ -44,6 +44,7 @@ export function makeJobSummary(index: number): JobSummary {
     checkRunId: null,
     configSnapshot: null,
     retryOfJobId: null,
+    reviewRound: 1,
   };
 }
 
@@ -98,6 +99,7 @@ export const detailJob: JobDetail = {
   configSnapshot: null,
   reviewId: 501,
   retryOfJobId: null,
+  reviewRound: 1,
   summaryModel: "gpt-4o-mini",
   files: [
     {
