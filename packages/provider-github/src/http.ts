@@ -1,15 +1,52 @@
 import { logger } from "@codraoss/core/logger";
 
+const ALLOWED_ERROR_HEADERS = [
+  "retry-after",
+  "x-ratelimit-reset",
+  "x-ratelimit-remaining",
+  "x-ratelimit-limit",
+  "x-github-request-id",
+] as const;
+
+const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
+
+function sanitizeGitHubHeaders(
+  headers?: Headers | Record<string, string | undefined>,
+): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const out: Record<string, string> = {};
+  if (typeof (headers as Headers).get === "function") {
+    for (const key of ALLOWED_ERROR_HEADERS) {
+      const value = (headers as Headers).get(key);
+      if (typeof value === "string" && value.length > 0) {
+        out[key] = value;
+      }
+    }
+  } else {
+    const allowed = new Set<string>(ALLOWED_ERROR_HEADERS);
+    for (const [key, value] of Object.entries(headers)) {
+      const lower = key.toLowerCase();
+      if (allowed.has(lower) && typeof value === "string" && value.length > 0) {
+        out[lower] = value;
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export class GitHubError extends Error {
+  public readonly headers?: Record<string, string>;
+
   constructor(
     public readonly status: number,
     public readonly body: string,
     public readonly path: string,
     message: string,
-    public readonly headers?: Headers,
+    headers?: Headers | Record<string, string | undefined>,
   ) {
     super(message);
     this.name = "GitHubError";
+    this.headers = sanitizeGitHubHeaders(headers);
   }
 }
 
@@ -45,77 +82,151 @@ export function isDiffTooLargeError(error: unknown): boolean {
 }
 
 function getHeader(
-  headers: Headers | Record<string, string | undefined> | undefined,
+  headers: Record<string, string> | undefined,
   name: string,
-): string | null | undefined {
+): string | undefined {
   if (!headers) return undefined;
-  if (typeof (headers as Headers).get === "function") {
-    return (headers as Headers).get(name) ?? undefined;
-  }
-  const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === lower && typeof value === "string") {
-      return value;
-    }
-  }
-  return undefined;
+  return headers[name.toLowerCase()];
 }
+
+function parseRetryAfterMs(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isNaN(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return null;
+}
+
+function parseRateLimitResetMs(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  return Math.max(0, Number(trimmed) * 1000 - Date.now()) + 1000;
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export type RetryOptions = {
+  maxRetries?: number;
+  maxDelayMs?: number;
+  signal?: AbortSignal;
+  retryServerErrors?: boolean;
+};
 
 export async function withRetry<T>(
   operation: string,
   fn: () => Promise<T>,
-  maxRetries = 2,
+  maxRetriesOrOptions: number | RetryOptions = 2,
 ): Promise<T> {
+  const opts: RetryOptions =
+    typeof maxRetriesOrOptions === "number"
+      ? { maxRetries: maxRetriesOrOptions }
+      : maxRetriesOrOptions;
+  const maxRetries = opts.maxRetries ?? 2;
+  const maxDelayMs = opts.maxDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  const retryServerErrors = opts.retryServerErrors ?? true;
+  const signal = opts.signal;
+
   let attempt = 0;
   while (true) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
     try {
       return await fn();
     } catch (error: any) {
       attempt++;
+      const lowerBody =
+        error instanceof GitHubError ? error.body?.toLowerCase() ?? "" : "";
+      const retryAfterHeader =
+        error instanceof GitHubError
+          ? getHeader(error.headers, "retry-after")
+          : undefined;
+      const remainingHeader =
+        error instanceof GitHubError
+          ? getHeader(error.headers, "x-ratelimit-remaining")
+          : undefined;
+      const resetHeader =
+        error instanceof GitHubError
+          ? getHeader(error.headers, "x-ratelimit-reset")
+          : undefined;
+
       const isSecondaryRateLimit =
         error instanceof GitHubError &&
         error.status === 403 &&
-        error.body?.toLowerCase().includes("secondary rate limit");
+        (lowerBody.includes("secondary rate limit") ||
+          lowerBody.includes("abuse detection"));
 
       const isPrimaryRateLimit =
         error instanceof GitHubError &&
         error.status === 403 &&
-        (error.body?.toLowerCase().includes("rate limit exceeded") ||
-          error.body?.toLowerCase().includes("api rate limit"));
+        (lowerBody.includes("rate limit exceeded") ||
+          lowerBody.includes("api rate limit") ||
+          remainingHeader === "0");
 
-      const isRetryable =
+      const isRateLimit =
         isSecondaryRateLimit ||
         isPrimaryRateLimit ||
         (error instanceof GitHubError &&
-          (error.status === 429 || error.status >= 500)) ||
-        error.name === "TimeoutError" ||
-        (typeof error.message === "string" && error.message.includes("timeout"));
+          error.status === 403 &&
+          retryAfterHeader !== undefined) ||
+        (error instanceof GitHubError && error.status === 429);
+
+      const isServerOrTimeoutError =
+        (error instanceof GitHubError && error.status >= 500) ||
+        error?.name === "TimeoutError" ||
+        (typeof error?.message === "string" && error.message.includes("timeout"));
+
+      const isRetryable =
+        isRateLimit || (retryServerErrors && isServerOrTimeoutError);
 
       if (!isRetryable || attempt > maxRetries) {
         throw error;
       }
 
-      const rateLimitReset =
-        error instanceof GitHubError
-          ? getHeader(error.headers, "x-ratelimit-reset")
-          : undefined;
-      const retryAfter =
-        error instanceof GitHubError
-          ? getHeader(error.headers, "retry-after")
-          : undefined;
-
-      const resetSeconds = rateLimitReset ? parseInt(rateLimitReset, 10) : NaN;
-      const retrySeconds = retryAfter ? parseInt(retryAfter, 10) : NaN;
+      const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+      const resetMs =
+        retryAfterMs === null && (isPrimaryRateLimit || remainingHeader === "0")
+          ? parseRateLimitResetMs(resetHeader)
+          : null;
 
       let delay: number;
-      if (!Number.isNaN(resetSeconds)) {
-        delay = Math.max(0, resetSeconds * 1000 - Date.now()) + 1000;
-      } else if (!Number.isNaN(retrySeconds)) {
-        delay = Math.max(0, retrySeconds * 1000);
-      } else if (isSecondaryRateLimit) {
-        delay = Math.pow(2, attempt) * 30000;
+      if (retryAfterMs !== null) {
+        if (retryAfterMs > maxDelayMs) {
+          throw error;
+        }
+        delay = retryAfterMs;
+      } else if (resetMs !== null) {
+        if (resetMs > maxDelayMs) {
+          throw error;
+        }
+        delay = resetMs;
       } else {
-        delay = Math.pow(2, attempt) * 1000;
+        const base = isSecondaryRateLimit
+          ? Math.pow(2, attempt) * 30_000
+          : Math.pow(2, attempt) * 1_000;
+        const jitterFactor = 0.9 + Math.random() * 0.2;
+        delay = Math.min(maxDelayMs, Math.round(base * jitterFactor));
       }
 
       logger.warn(
@@ -125,7 +236,7 @@ export async function withRetry<T>(
           error: error.message,
         },
       );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await sleepWithSignal(delay, signal);
     }
   }
 }

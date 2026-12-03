@@ -30,7 +30,10 @@ export interface WebhookDeliveryReader {
     event_name: string;
     payload: unknown;
   } | null>;
-  normalizePayload?(
+}
+
+export interface WebhookRuntime extends WebhookDeliveryReader {
+  normalizePayload(
     eventName: string,
     payload: unknown,
   ): { eventName: WebhookEventName; payload: WebhookPayload } | null;

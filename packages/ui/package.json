@@ -30,7 +30,8 @@
     "./markdown-plugins": "./src/lib/markdown-plugins.ts",
     "./motion": "./src/components/motion/index.ts",
     "./hooks": "./src/hooks/index.ts",
-    "./styles": "./src/styles/tokens.css"
+    "./styles": "./src/styles/tokens.css",
+    "./styles/file-diff.css": "./src/styles/file-diff.css"
   },
   "files": [
     "dist",
@@ -91,7 +92,8 @@
         "types": "./dist/hooks/index.d.ts",
         "import": "./dist/hooks/index.js"
       },
-      "./styles": "./dist/styles/tokens.css"
+      "./styles": "./dist/styles/tokens.css",
+      "./styles/file-diff.css": "./dist/styles/file-diff.css"
     }
   },
   "scripts": {

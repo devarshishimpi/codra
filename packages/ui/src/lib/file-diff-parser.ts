@@ -1,3 +1,7 @@
+import { isDigitChar, tokenize } from "./file-diff-tokenizer";
+
+export { tokenize };
+
 export interface FileDiffRow {
   old?: number | null;
   cur?: number | null;
@@ -14,156 +18,59 @@ export type DiffRowInput =
       text: string;
     };
 
-export const DEFAULT_ROWS: FileDiffRow[] = [
-  { old: 12, cur: 12, type: "ctx", text: "export function getToken() {" },
-  { old: 13, cur: null, type: "del", text: "  return localStorage.token;" },
-  { old: null, cur: 13, type: "add", text: '  const t = cookies.get("session");' },
-  { old: null, cur: 14, type: "add", text: '  if (!t) throw new Error("no session");' },
-  { old: null, cur: 15, type: "add", text: "  return t;" },
-  { old: 14, cur: 16, type: "ctx", text: "}" },
-];
-
-const KEYWORDS = new Set([
-  "export", "function", "return", "const", "let", "var", "if", "else", "throw", "new",
-  "import", "from", "async", "await", "class", "extends", "typeof", "void", "true",
-  "false", "null", "undefined", "for", "while", "switch", "case", "break", "continue",
-  "try", "catch", "finally", "this", "super", "static", "type", "interface", "enum", "as", "of", "in",
-]);
-
-function isWhitespaceChar(ch: string): boolean {
-  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || /\s/.test(ch);
-}
-
-function isDigitChar(ch: string): boolean {
-  return ch >= "0" && ch <= "9";
-}
-
-function isWordChar(ch: string): boolean {
-  return (
-    (ch >= "a" && ch <= "z") ||
-    (ch >= "A" && ch <= "Z") ||
-    (ch >= "0" && ch <= "9") ||
-    ch === "_"
-  );
-}
-
-function isIdentStart(ch: string): boolean {
-  return (
-    (ch >= "a" && ch <= "z") ||
-    (ch >= "A" && ch <= "Z") ||
-    ch === "_" ||
-    ch === "$"
-  );
-}
-
-/**
- * Linear-time fallback tokenizer for diff lines without a known language highlighter.
- */
-export function tokenize(line: string): Array<{ t: string; v: string }> {
-  const raw: Array<{ kind: string; v: string }> = [];
-  let i = 0;
-  const len = line.length;
-
-  while (i < len) {
-    const ch = line[i];
-
-    if (isWhitespaceChar(ch)) {
-      const start = i;
-      i++;
-      while (i < len && isWhitespaceChar(line[i])) i++;
-      raw.push({ kind: "ws", v: line.slice(start, i) });
-      continue;
-    }
-
-    if (ch === "/" && i + 1 < len) {
-      if (line[i + 1] === "/") {
-        raw.push({ kind: "cm", v: line.slice(i) });
-        break;
-      }
-      if (line[i + 1] === "*") {
-        const closeIdx = line.indexOf("*/", i + 2);
-        if (closeIdx !== -1) {
-          raw.push({ kind: "cm", v: line.slice(i, closeIdx + 2) });
-          i = closeIdx + 2;
-        } else {
-          raw.push({ kind: "cm", v: line.slice(i) });
-          break;
-        }
-        continue;
-      }
-    }
-
-    if (ch === '"' || ch === "'") {
-      const start = i;
-      let j = i + 1;
-      let closed = false;
-      while (j < len) {
-        if (line[j] === "\\") {
-          j += 2;
-          continue;
-        }
-        if (line[j] === ch) {
-          j++;
-          closed = true;
-          break;
-        }
-        j++;
-      }
-      raw.push({ kind: "str", v: line.slice(start, closed ? j : len) });
-      i = closed ? j : len;
-      continue;
-    }
-
-    if (isDigitChar(ch) && (i === 0 || !isWordChar(line[i - 1]))) {
-      let j = i + 1;
-      while (j < len && isDigitChar(line[j])) j++;
-      if (j + 1 < len && line[j] === "." && isDigitChar(line[j + 1])) {
-        j += 2;
-        while (j < len && isDigitChar(line[j])) j++;
-      }
-      if (j === len || !isWordChar(line[j])) {
-        raw.push({ kind: "num", v: line.slice(i, j) });
-        i = j;
-        continue;
-      }
-    }
-
-    if (isIdentStart(ch) && (ch === "$" || i === 0 || !isWordChar(line[i - 1]))) {
-      let j = i + 1;
-      while (j < len && (isWordChar(line[j]) || line[j] === "$")) j++;
-      raw.push({ kind: "id", v: line.slice(i, j) });
-      i = j;
-      continue;
-    }
-
-    raw.push({ kind: "txt", v: ch });
-    i++;
-  }
-
-  const out: Array<{ t: string; v: string }> = [];
-  for (let k = 0; k < raw.length; k++) {
-    const cur = raw[k];
-    if (cur.kind === "ws") {
-      out.push({ t: "txt", v: cur.v });
-      continue;
-    }
-    if (cur.kind !== "id") {
-      out.push({ t: cur.kind, v: cur.v });
-      continue;
-    }
-    if (KEYWORDS.has(cur.v)) {
-      out.push({ t: "kw", v: cur.v });
-      continue;
-    }
-    let j = k + 1;
-    while (j < raw.length && raw[j].kind === "ws") j++;
-    const next = raw[j];
-    out.push({ t: next && next.v.startsWith("(") ? "fn" : "txt", v: cur.v });
-  }
-  return out;
-}
-
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+function parseGitDiffHeaderPath(line: string): string | undefined {
+  const rest = line.slice("diff --git ".length).trim();
+  if (!rest) return undefined;
+
+  // Handle quoted paths like "a/foo bar.ts" "b/foo bar.ts"
+  if (rest.startsWith('"')) {
+    const secondQuoteStart = rest.indexOf(' "b/', 1);
+    if (secondQuoteStart !== -1) {
+      const rawB = rest.slice(secondQuoteStart + 2).replace(/^"|"$/g, "");
+      return rawB.startsWith("b/") ? rawB.slice(2) : rawB;
+    }
+  }
+
+  if (rest.startsWith("a/")) {
+    const n = (rest.length - 5) / 2;
+    if (
+      Number.isInteger(n) &&
+      n > 0 &&
+      rest[2 + n] === " " &&
+      rest.startsWith("b/", 3 + n)
+    ) {
+      const a = rest.slice(2, 2 + n);
+      if (a === rest.slice(5 + n)) return a;
+    }
+  }
+
+  const bStart = rest.indexOf(" b/", rest.startsWith("a/") ? 2 : 0);
+  const bPath =
+    bStart === -1
+      ? rest.slice(rest.lastIndexOf(" ") + 1)
+      : rest.slice(bStart + 3);
+  return bPath.startsWith("b/") ? bPath.slice(2) : bPath;
+}
+
+function isGitExtendedHeader(line: string): boolean {
+  return (
+    line.startsWith("index ") ||
+    line.startsWith("old mode ") ||
+    line.startsWith("new mode ") ||
+    line.startsWith("deleted file mode ") ||
+    line.startsWith("new file mode ") ||
+    line.startsWith("copy from ") ||
+    line.startsWith("copy to ") ||
+    line.startsWith("rename from ") ||
+    line.startsWith("rename to ") ||
+    line.startsWith("similarity index ") ||
+    line.startsWith("dissimilarity index ") ||
+    line.startsWith("Binary files ") ||
+    line.startsWith("GIT binary patch")
+  );
+}
 
 function parseSnippetLine(
   line: string,
@@ -195,7 +102,7 @@ function parseSnippetLine(
       text: line.slice(i + 1),
     };
   }
-  if (i >= 2 && line[i - 2] === " " && line[i - 1] === " ") {
+  if (i >= 2 && i < len && line[i - 2] === " " && line[i - 1] === " ") {
     return {
       lineNum: null,
       prefix: " ",
@@ -211,6 +118,7 @@ function parsePaddedLine(line: string) {
   if (prefix !== "+" && prefix !== "-" && prefix !== " ") return null;
   const oldNo = line.slice(0, 4).trim();
   const newNo = line.slice(5, 9).trim();
+  if (!oldNo && !newNo) return null;
   if (oldNo && !/^\d+$/.test(oldNo)) return null;
   if (newNo && !/^\d+$/.test(newNo)) return null;
   return { prefix, oldNo, newNo, content: line.slice(11) };
@@ -224,74 +132,100 @@ export function parseDiffText(rawDiff: string): { file?: string; rows: FileDiffR
   let detectedFile: string | undefined;
   let oldNo = 0;
   let curNo = 0;
+  let inUnifiedHunk = false;
+  let snippetDelta = 0;
 
-  for (const line of rawDiff.split("\n")) {
-    if (line.startsWith("diff --git")) {
-      const parts = line.split(" ");
-      if (parts[3]) {
-        detectedFile = parts[3].replace(/^b\//, "");
-      }
+  const normalizedDiff = rawDiff.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+  for (const line of normalizedDiff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      inUnifiedHunk = false;
+      const parsed = parseGitDiffHeaderPath(line);
+      if (parsed) detectedFile = parsed;
       continue;
     }
     if (line.startsWith("+++ ")) {
-      const match = line.slice(4).trim().replace(/^b\//, "");
+      inUnifiedHunk = false;
+      const match = line.slice(4).trim().replace(/^"|"$/g, "").replace(/^b\//, "");
       if (match && match !== "/dev/null") detectedFile = match;
       continue;
     }
     if (line.startsWith("--- ")) {
-      const match = line.slice(4).trim().replace(/^a\//, "");
+      inUnifiedHunk = false;
+      const match = line.slice(4).trim().replace(/^"|"$/g, "").replace(/^a\//, "");
       if (match && match !== "/dev/null" && !detectedFile) detectedFile = match;
+      continue;
+    }
+
+    if (!inUnifiedHunk && isGitExtendedHeader(line)) {
+      if (line.startsWith("rename to ")) {
+        const renamed = line.slice(10).trim().replace(/^b\//, "");
+        if (renamed) detectedFile = renamed;
+      }
       continue;
     }
 
     const hunk = HUNK_RE.exec(line);
     if (hunk) {
+      inUnifiedHunk = true;
       oldNo = Number(hunk[1]);
       curNo = Number(hunk[2]);
       rows.push({ old: null, cur: null, type: "hunk", text: line });
       continue;
     }
 
-    if (line.startsWith("\\") || line.startsWith("[NOTE")) continue;
-
-    const padded = parsePaddedLine(line);
-    if (padded) {
-      if (padded.prefix === "+") {
-        rows.push({
-          old: null,
-          cur: padded.newNo ? Number(padded.newNo) : null,
-          type: "add",
-          text: padded.content,
-        });
-      } else if (padded.prefix === "-") {
-        rows.push({
-          old: padded.oldNo ? Number(padded.oldNo) : null,
-          cur: null,
-          type: "del",
-          text: padded.content,
-        });
-      } else {
-        rows.push({
-          old: padded.oldNo ? Number(padded.oldNo) : null,
-          cur: padded.newNo ? Number(padded.newNo) : null,
-          type: "ctx",
-          text: padded.content,
-        });
-      }
+    if (line.startsWith("[NOTE")) continue;
+    if (line.startsWith("\\ No newline")) {
+      rows.push({ old: null, cur: null, type: "hunk", text: line });
       continue;
     }
+    if (line.startsWith("\\")) continue;
 
-    const snippet = parseSnippetLine(line);
-    if (snippet) {
-      const { lineNum, prefix, text } = snippet;
-      if (prefix === "+") {
-        rows.push({ old: null, cur: lineNum, type: "add", text });
-      } else if (prefix === "-") {
-        rows.push({ old: lineNum, cur: null, type: "del", text });
-      } else {
-        rows.push({ old: lineNum, cur: lineNum, type: "ctx", text });
+    if (!inUnifiedHunk) {
+      if (line.trim().length === 0) continue;
+
+      const padded = parsePaddedLine(line);
+      if (padded) {
+        if (padded.prefix === "+") {
+          rows.push({
+            old: null,
+            cur: padded.newNo ? Number(padded.newNo) : null,
+            type: "add",
+            text: padded.content,
+          });
+        } else if (padded.prefix === "-") {
+          rows.push({
+            old: padded.oldNo ? Number(padded.oldNo) : null,
+            cur: null,
+            type: "del",
+            text: padded.content,
+          });
+        } else {
+          rows.push({
+            old: padded.oldNo ? Number(padded.oldNo) : null,
+            cur: padded.newNo ? Number(padded.newNo) : null,
+            type: "ctx",
+            text: padded.content,
+          });
+        }
+        continue;
       }
-      continue;
+
+      const snippet = parseSnippetLine(line);
+      if (snippet) {
+        const { lineNum, prefix, text } = snippet;
+        if (prefix === "+") {
+          snippetDelta += 1;
+          rows.push({ old: null, cur: lineNum, type: "add", text });
+        } else if (prefix === "-") {
+          snippetDelta -= 1;
+          rows.push({ old: lineNum, cur: null, type: "del", text });
+        } else {
+          const oldLine = lineNum !== null ? lineNum - snippetDelta : null;
+          rows.push({ old: oldLine, cur: lineNum, type: "ctx", text });
+        }
+        continue;
+      }
     }
 
     const prefix = line[0];
@@ -339,12 +273,12 @@ export function normalizeRows(
   rows?: DiffRowInput[],
   diff?: string,
 ): { file?: string; normalized: FileDiffRow[] } {
-  if (diff) {
+  if (diff !== undefined) {
     const parsed = parseDiffText(diff);
     return { file: parsed.file, normalized: parsed.rows };
   }
   if (!rows || rows.length === 0) {
-    return { normalized: DEFAULT_ROWS };
+    return { normalized: [] };
   }
   return {
     normalized: rows.map((r) => {

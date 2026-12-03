@@ -50,7 +50,7 @@ describe("OpenAI provider adapter", () => {
   };
 
   describe("isOpenAIReasoningModel", () => {
-    it("returns true for reasoning models", () => {
+    it("returns true for OpenAI reasoning models including gpt-5, gateway prefixes, and fine-tunes", () => {
       const reasoningModels = [
         "o1",
         "o1-mini",
@@ -58,14 +58,17 @@ describe("OpenAI provider adapter", () => {
         "o3",
         "o3-mini",
         "o4-mini",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.1",
         "gpt-6",
         "gpt-6-preview",
-        "custom-reasoning",
-        "deepseek-reasoning",
+        "openai/o3-mini",
+        "azure/gpt-5",
+        "ft:o4-mini:org:name:abc",
         "O1",
         "O3-MINI",
         "GPT-6-TURBO",
-        "CUSTOM-MODEL-REASONING",
       ];
 
       for (const model of reasoningModels) {
@@ -76,16 +79,19 @@ describe("OpenAI provider adapter", () => {
       }
     });
 
-    it("returns false for standard / non-reasoning models", () => {
+    it("returns false for standard, chat, and non-OpenAI reasoning models", () => {
       const nonReasoningModels = [
         "gpt-4o",
         "gpt-4o-mini",
-        "gpt-5",
+        "gpt-5-chat-latest",
         "gpt-4-turbo",
         "gpt-3.5-turbo",
         "chatgpt-4o-latest",
         "claude-3-5-sonnet",
         "gemini-2.5-flash",
+        "custom-reasoning",
+        "deepseek-reasoning",
+        "CUSTOM-MODEL-REASONING",
       ];
 
       for (const model of nonReasoningModels) {
@@ -203,31 +209,67 @@ describe("OpenAI provider adapter", () => {
       expect(body.response_format).toEqual({ type: "json_object" });
     });
 
-    it("works with reviewWithOpenAI function directly", async () => {
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(mockOpenAiResponse());
+    it("constructs legacy user-only payload without response_format for o1-mini and o1-preview", async () => {
+      for (const model of ["o1-mini", "o1-preview", "openai/o1-mini"]) {
+        const fetchSpy = vi
+          .spyOn(globalThis, "fetch")
+          .mockResolvedValueOnce(mockOpenAiResponse());
 
-      await reviewWithOpenAI(
-        {
-          apiKey: "test-api-key",
-          baseUrl: "https://api.openai.com/v1",
-          providerName: "OpenAI",
-        },
-        "o1-mini",
-        input,
+        await reviewWithOpenAI(
+          {
+            apiKey: "test-api-key",
+            baseUrl: "https://api.openai.com/v1",
+            providerName: "OpenAI",
+          },
+          model,
+          input,
+        );
+
+        const body = getRequestBody(fetchSpy);
+        expect(body.model).toBe(model);
+        expect(body.max_completion_tokens).toBeDefined();
+        expect(body.temperature).toBeUndefined();
+        expect(body.max_tokens).toBeUndefined();
+        expect(body.response_format).toBeUndefined();
+        expect(body.reasoning_effort).toBeUndefined();
+        const messages = body.messages as Array<{ role: string; content: string }>;
+        expect(messages).toHaveLength(1);
+        expect(messages[0].role).toBe("user");
+        expect(messages[0].content).toContain("You are a code reviewer.");
+        expect(messages[0].content).toContain("Review this pull request diff.");
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("rejects reasoning-only and truncated length responses instead of returning reasoning prose", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "length",
+                message: {
+                  content: "",
+                  reasoning_content: "Let me think step by step...",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
       );
 
-      const body = getRequestBody(fetchSpy);
-      expect(body.model).toBe("o1-mini");
-      expect(body.max_completion_tokens).toBeDefined();
-      expect(body.temperature).toBeUndefined();
-      expect(body.max_tokens).toBeUndefined();
-      const messages = body.messages as Array<{ role: string; content: string }>;
-      expect(messages[0].role).toBe("developer");
-      expect(messages[0].content).toContain("You are a code reviewer.");
-      expect(messages[1].role).toBe("user");
-      expect(messages[1].content).toContain("Review this pull request diff.");
+      await expect(
+        reviewWithOpenAI(
+          {
+            apiKey: "test-api-key",
+            baseUrl: "https://api.openai.com/v1",
+            providerName: "OpenAI",
+          },
+          "o3-mini",
+          input,
+        ),
+      ).rejects.toThrow(/reasoning-only response.*finish_reason=length/i);
     });
   });
 
@@ -325,6 +367,47 @@ describe("OpenAI provider adapter", () => {
       expect(await requestBodyFor("gpt-4o", "high")).not.toHaveProperty("reasoning_effort");
       expect(await requestBodyFor("o1-mini", 20000)).not.toHaveProperty("reasoning_effort");
       expect(await requestBodyFor("o1-preview", "high")).not.toHaveProperty("reasoning_effort");
+    });
+
+    it("strips mocked topP on reasoning models while sending it on standard models", async () => {
+      const makeProfile = (model: string) =>
+        ModelProfileSchema.parse({
+          id: model,
+          provider: "openai",
+          displayName: model,
+          sampling: { temperature: 0.5, topP: 0.85 },
+          prompts: {},
+          schema: {},
+          limits: {},
+          verification: {},
+        });
+
+      vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue(
+        makeProfile("o3-mini"),
+      );
+      let fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(mockOpenAiResponse());
+      await reviewWithOpenAI(
+        { apiKey: "k", baseUrl: "https://api.openai.com/v1", providerName: "OpenAI" },
+        "o3-mini",
+        input,
+      );
+      expect(getRequestBody(fetchSpy).top_p).toBeUndefined();
+      vi.restoreAllMocks();
+
+      vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue(
+        makeProfile("gpt-4o"),
+      );
+      fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(mockOpenAiResponse());
+      await reviewWithOpenAI(
+        { apiKey: "k", baseUrl: "https://api.openai.com/v1", providerName: "OpenAI" },
+        "gpt-4o",
+        input,
+      );
+      expect(getRequestBody(fetchSpy).top_p).toBe(0.85);
     });
   });
 });

@@ -391,16 +391,19 @@ describe("resolveQueuedJob", () => {
     const deliveries = new Map<string, any>([
       ["d-null-issue", { delivery_id: "d-null-issue", event_name: "issue_comment", payload: { issue: null } }],
       ["d-prim", { delivery_id: "d-prim", event_name: "issue_comment", payload: "bad-payload" }],
+      ["d-partial-repo", { delivery_id: "d-partial-repo", event_name: "issue_comment", payload: { repository: { owner: "acme", name: "widgets" } } }],
     ]);
 
     const { runtime } = createInMemoryRuntime({ noDefaultJob: true, deliveries });
-    runtime.webhooks.normalizePayload = undefined;
 
     await expect(
       resolveQueuedJob(runtime, { deliveryId: "d-null-issue", eventName: "issue_comment" }),
     ).resolves.toBeNull();
     await expect(
       resolveQueuedJob(runtime, { deliveryId: "d-prim", eventName: "issue_comment" }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveQueuedJob(runtime, { deliveryId: "d-partial-repo", eventName: "issue_comment" }),
     ).resolves.toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 /*
  * @codraoss/ui design tokens: the tokens and classes this package's components reference, without which they render unstyled. A Tailwind v4 partial, not an entry, so import it from the app's stylesheet AFTER `@import "tailwindcss"` for the @theme/@utility directives to be processed.
  */
+@import "./file-diff.css";
 
 /* dark: utilities follow .dark class, not OS prefers-color-scheme. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -352,5 +353,3 @@
   --sh-entity: oklch(76% 0.1 260);
   --sh-property: oklch(78% 0.1 200);
 }
-
-@import "./file-diff.css";

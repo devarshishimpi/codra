@@ -4,7 +4,41 @@ import type {
   CommentWebhookPayload,
   ChangeRequestWebhookPayload,
 } from "@codraoss/schema/webhook";
-import type { RepoConfig } from "@codraoss/schema";
+import { DEFAULT_MENTION_TRIGGER, type RepoConfig } from "@codraoss/schema";
+
+function stripQuotedAndCode(body: string): string {
+  return body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/~~~[\s\S]*?~~~/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/^[ \t]*>.*$/gm, " ");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasMentionTrigger(body: string, trigger: string): boolean {
+  const trimmed = trigger.trim();
+  if (!trimmed) return false;
+  const pattern = new RegExp(
+    `(?:^|(?<![a-zA-Z0-9_@.-]))${escapeRegExp(trimmed)}(?=$|(?![a-zA-Z0-9_-])(?!(?:\\.[a-zA-Z0-9_-])))`,
+    "i",
+  );
+  return pattern.test(body);
+}
+
+function isBotCommentAuthor(
+  comment: CommentWebhookPayload["comment"],
+  botUsername: string,
+): boolean {
+  if (comment.isBot) return true;
+  const author = comment.author?.trim().toLowerCase();
+  if (!author) return false;
+  const bot = botUsername.trim().toLowerCase();
+  if (!bot) return false;
+  return author === bot || author === `${bot}[bot]`;
+}
 
 function shouldTriggerFromChangeRequest(
   action: ChangeRequestWebhookPayload["action"],
@@ -64,17 +98,25 @@ export function extractReviewRequest(input: {
     if (
       !payload.issue.isChangeRequest ||
       payload.action !== "created" ||
-      !mentionTrigger
+      !mentionTrigger ||
+      isBotCommentAuthor(payload.comment, input.botUsername)
     ) {
       return null;
     }
 
-    const matchesTrigger =
-      payload.comment.body.includes(mentionTrigger) ||
-      payload.comment.body.includes("@codra review") ||
-      (Boolean(input.botUsername) &&
-        (payload.comment.body.includes(`@${input.botUsername} review`) ||
-          payload.comment.body.includes(`@${input.botUsername}`)));
+    const sanitizedBody = stripQuotedAndCode(payload.comment.body);
+    const triggers =
+      mentionTrigger === DEFAULT_MENTION_TRIGGER
+        ? [
+            mentionTrigger,
+            "@codra review",
+            ...(input.botUsername ? [`@${input.botUsername} review`] : []),
+          ]
+        : [mentionTrigger];
+
+    const matchesTrigger = triggers.some((trigger) =>
+      hasMentionTrigger(sanitizedBody, trigger),
+    );
 
     if (!matchesTrigger) {
       return null;

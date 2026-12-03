@@ -13,10 +13,12 @@ import { profileSampling } from "./profile-sampling";
 
 const OPENAI_TIMEOUT_MS = MODEL_TIMEOUT_MAX_MS;
 const OPENAI_DEFAULT_OUTPUT_TOKENS = 4096;
+const OPENAI_REASONING_DEFAULT_OUTPUT_TOKENS = 8192;
 const OPENAI_MAX_OUTPUT_TOKENS = 16_384;
 
 export interface OpenAIResponse {
   choices?: Array<{
+    finish_reason?: string | null;
     message?: {
       content?: string | Array<{ text?: string; type?: string }>;
       reasoning_content?: string;
@@ -31,13 +33,27 @@ export interface OpenAIResponse {
   };
 }
 
+function normalizeOpenAiModelId(model: string): string {
+  let normalized = model.trim().toLowerCase();
+  if (normalized.startsWith("ft:")) {
+    normalized = normalized.slice(3).split(":")[0] ?? normalized;
+  }
+  const slashIdx = normalized.lastIndexOf("/");
+  if (slashIdx !== -1) {
+    normalized = normalized.slice(slashIdx + 1);
+  }
+  return normalized;
+}
+
 export function isOpenAIReasoningModel(model: string): boolean {
-  const lower = model.toLowerCase();
-  return (
-    /^o\d/.test(lower) ||
-    lower.includes("-reasoning") ||
-    lower.startsWith("gpt-6")
-  );
+  const base = normalizeOpenAiModelId(model);
+  if (/^o[1-9](?:$|[-.])/.test(base)) {
+    return true;
+  }
+  if (/^gpt-[56](?:$|[-.])/.test(base) && !base.includes("-chat")) {
+    return true;
+  }
+  return false;
 }
 
 export type OpenAIReasoningEffort = "low" | "medium" | "high";
@@ -121,10 +137,6 @@ function extractOpenAiText(data: OpenAIResponse) {
       .trim();
     if (text) return text;
   }
-  const reasoningContent = choice?.message?.reasoning_content;
-  if (typeof reasoningContent === "string" && reasoningContent.trim()) {
-    return reasoningContent.trim();
-  }
   const outputText = data?.output_text;
   if (typeof outputText === "string") return outputText.trim();
   return "";
@@ -147,10 +159,14 @@ export async function reviewWithOpenAI(
 ): Promise<ModelResponse> {
   logger.info(`Calling OpenAI-format model: ${model}`);
   const timeoutMs = config.timeoutMs ?? OPENAI_TIMEOUT_MS;
+  const baseModel = normalizeOpenAiModelId(model);
+  const isReasoning = isOpenAIReasoningModel(model);
   const outputCeiling = resolveOutputTokenCeiling(
     input.outputBudgetTokens,
     OPENAI_MAX_OUTPUT_TOKENS,
-    OPENAI_DEFAULT_OUTPUT_TOKENS,
+    isReasoning
+      ? OPENAI_REASONING_DEFAULT_OUTPUT_TOKENS
+      : OPENAI_DEFAULT_OUTPUT_TOKENS,
   );
 
   assertPublicBaseUrl(config.baseUrl, config.providerName);
@@ -175,28 +191,33 @@ export async function reviewWithOpenAI(
       ? Math.max(outputCeiling, 2048)
       : outputCeiling;
 
-  const isReasoning = isOpenAIReasoningModel(model);
-  // o1-mini and o1-preview reject `reasoning_effort` with HTTP 400 on OpenAI's API.
-  const supportsReasoningEffort =
-    isReasoning &&
-    !lowerModel.startsWith("o1-mini") &&
-    !lowerModel.startsWith("o1-preview");
+  // Legacy o1-mini and o1-preview reject `developer`/`system` roles, `reasoning_effort`, and `response_format`.
+  const isLegacyO1 =
+    baseModel === "o1-mini" ||
+    baseModel.startsWith("o1-mini-") ||
+    baseModel === "o1-preview" ||
+    baseModel.startsWith("o1-preview-");
+  const supportsReasoningEffort = isReasoning && !isLegacyO1;
   const reasoningEffort = supportsReasoningEffort
     ? reasoningEffortFor(sampling?.thinkingBudget)
     : undefined;
 
+  const messages = isLegacyO1
+    ? [{ role: "user", content: `${prompts.system}\n\n${prompts.user}` }]
+    : [
+        { role: isReasoning ? "developer" : "system", content: prompts.system },
+        { role: "user", content: prompts.user },
+      ];
+
   const bodyPayload: Record<string, unknown> = {
     model,
-    messages: [
-      { role: isReasoning ? "developer" : "system", content: prompts.system },
-      { role: "user", content: prompts.user },
-    ],
+    messages,
     ...(isReasoning
       ? { max_completion_tokens: effectiveCeiling }
       : { temperature, max_tokens: effectiveCeiling }),
     ...(sampling?.topP !== undefined && !isReasoning ? { top_p: sampling.topP } : {}),
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-    response_format: { type: "json_object" },
+    ...(!isLegacyO1 ? { response_format: { type: "json_object" } } : {}),
   };
 
   if (isZai) {
@@ -260,6 +281,21 @@ export async function reviewWithOpenAI(
       const data = (await response.json()) as OpenAIResponse;
       const rawText = extractOpenAiText(data);
       if (!rawText) {
+        const choice = data?.choices?.[0];
+        const finishReason = choice?.finish_reason;
+        const hasReasoningOnly =
+          typeof choice?.message?.reasoning_content === "string" &&
+          choice.message.reasoning_content.trim().length > 0;
+        if (hasReasoningOnly) {
+          throw new Error(
+            `OpenAI provider returned a reasoning-only response${finishReason ? ` (finish_reason=${finishReason})` : ""}.`,
+          );
+        }
+        if (finishReason) {
+          throw new Error(
+            `OpenAI provider returned an empty response (finish_reason=${finishReason}).`,
+          );
+        }
         throw new Error("OpenAI provider returned an empty response.");
       }
 
@@ -283,5 +319,6 @@ export async function reviewWithOpenAI(
   throw lastError ?? new Error("OpenAI request failed after retries.");
 }
 
+/** @deprecated Use {@link reviewWithOpenAI} instead. */
 export const callOpenAi = reviewWithOpenAI;
 

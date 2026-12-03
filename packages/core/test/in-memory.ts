@@ -16,6 +16,7 @@ import {
   createMockFormatter,
   createMockGitHub,
   createMockModel,
+  defaultTestNormalizePayload,
   TokenTrackerStub,
 } from "./in-memory-mocks";
 
@@ -347,9 +348,7 @@ export function createInMemoryRuntime(
     webhooks: {
       getWebhookDelivery: async (deliveryId: string) =>
         seed.deliveries?.get(deliveryId) ?? null,
-      ...(seed.normalizePayload
-        ? { normalizePayload: seed.normalizePayload }
-        : {}),
+      normalizePayload: seed.normalizePayload ?? defaultTestNormalizePayload,
     },
     learning: {
       getRepositoryIdForJob: async () => 1,

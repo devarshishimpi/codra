@@ -1,5 +1,10 @@
 import { CopyButton, FileDiff } from "@codraoss/ui";
-import { memo, useState, type ComponentPropsWithoutRef } from "react";
+import {
+  isValidElement,
+  memo,
+  useState,
+  type ComponentPropsWithoutRef,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileText, ThumbsDown, ThumbsUp } from "lucide-react";
@@ -26,6 +31,18 @@ const DISPOSITION_LABEL: Record<string, string> = {
 };
 
 export const markdownComponents = {
+  pre({
+    children,
+    ...props
+  }: ComponentPropsWithoutRef<"pre">) {
+    if (
+      isValidElement<{ className?: string }>(children) &&
+      /language-(?:diff|patch)(?::|\b)/.test(children.props?.className ?? "")
+    ) {
+      return <>{children}</>;
+    }
+    return <pre {...props}>{children}</pre>;
+  },
   code({
     className,
     children,

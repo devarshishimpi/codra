@@ -122,13 +122,47 @@ describe("normalizeGitHubWebhook", () => {
 
   it("returns null without throwing when payload or nested issue is null or primitive", () => {
     expect(normalizeGitHubWebhook("issue_comment", null)).toBeNull();
+    expect(normalizeGitHubWebhook("issue_comment", ["array"])).toBeNull();
     expect(normalizeGitHubWebhook("issue_comment", "primitive")).toBeNull();
     expect(normalizeGitHubWebhook("issue_comment", 42)).toBeNull();
     expect(normalizeGitHubWebhook("issue_comment", { issue: null })).toBeNull();
     expect(normalizeGitHubWebhook("issue_comment", { issue: "not-an-object" })).toBeNull();
     expect(normalizeGitHubWebhook("comment", { issue: null })).toBeNull();
+    expect(normalizeGitHubWebhook("change_request", { changeRequest: null, repository: { owner: "o", name: "r" } })).toBeNull();
     expect(normalizeGitHubWebhook("pull_request", null)).toBeNull();
     expect(normalizeGitHubWebhook("pull_request", "primitive")).toBeNull();
     expect(normalizeGitHubWebhook("change_request", 123)).toBeNull();
+  });
+
+  it("extracts comment author and bot flag when comment.user is present and is idempotent", () => {
+    const rawPayload = {
+      action: "created",
+      installation: { id: 98765 },
+      repository: {
+        owner: { login: "codraoss" },
+        name: "codra",
+      },
+      issue: {
+        number: 101,
+        pull_request: { url: "https://api.github.com/repos/codraoss/codra/pulls/101" },
+      },
+      comment: {
+        body: "@codra review",
+        user: { login: "codra-app[bot]", type: "Bot" },
+      },
+    };
+
+    const first = normalizeGitHubWebhook("issue_comment", rawPayload);
+    expect(first).toEqual({
+      eventName: "comment",
+      payload: {
+        action: "created",
+        installationId: "98765",
+        repository: { owner: "codraoss", name: "codra" },
+        issue: { number: 101, isChangeRequest: true },
+        comment: { body: "@codra review", author: "codra-app[bot]", isBot: true },
+      },
+    });
+    expect(normalizeGitHubWebhook(first!.eventName, first!.payload)).toEqual(first);
   });
 });

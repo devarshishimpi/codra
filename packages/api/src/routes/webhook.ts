@@ -110,6 +110,27 @@ async function handleFeedbackEvent(
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function extractRepoIdentity(payload: Record<string, unknown>): {
+  owner: string | null;
+  repo: string | null;
+} {
+  const repoObj = isPlainRecord(payload.repository) ? payload.repository : null;
+  if (!repoObj) return { owner: null, repo: null };
+  const owner = isPlainRecord(repoObj.owner)
+    ? typeof repoObj.owner.login === "string"
+      ? repoObj.owner.login
+      : null
+    : typeof repoObj.owner === "string"
+      ? repoObj.owner
+      : null;
+  const repo = typeof repoObj.name === "string" ? repoObj.name : null;
+  return { owner, repo };
+}
+
 export async function handleGitHubWebhook(c: Context<ApiEnv>) {
   const eventName = c.req.header("x-github-event");
   const deliveryId = c.req.header("x-github-delivery");
@@ -128,18 +149,24 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     return jsonError("Invalid webhook signature.", 401);
   }
 
-  let payload: GitHubWebhookPayload;
+  let parsedBody: unknown;
   try {
-    payload = JSON.parse(rawBody) as GitHubWebhookPayload;
+    parsedBody = JSON.parse(rawBody);
   } catch {
     return jsonError("Invalid webhook JSON payload.", 400);
   }
+
+  if (!isPlainRecord(parsedBody)) {
+    return jsonError("Invalid webhook JSON payload.", 400);
+  }
+  const payload = parsedBody as GitHubWebhookPayload & Record<string, unknown>;
 
   // Feedback deliveries carry the whole PR object plus diff hunks per comment; skip storing the payload (row is still written, so dedup still works).
   const isFeedbackEvent = isFeedbackGitHubWebhookEvent(eventName);
 
   const normalized = c.env.deps.webhook.normalizePayload(eventName, payload);
   const canonicalEventName = normalized?.eventName ?? eventName;
+  const { owner, repo } = extractRepoIdentity(payload);
 
   const delivery =
     await c.env.deps.repositories.webhookDeliveries.recordWebhookDelivery(
@@ -147,12 +174,9 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
       {
         deliveryId,
         eventName: canonicalEventName,
-        owner:
-          "repository" in payload
-            ? (payload as any).repository.owner.login
-            : null,
-        repo: "repository" in payload ? (payload as any).repository.name : null,
-        payload: isFeedbackEvent ? null : payload,
+        owner,
+        repo,
+        payload: isFeedbackEvent ? null : (normalized?.payload ?? payload),
       },
     );
 
@@ -160,8 +184,13 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     return c.json({ ok: true, duplicate: true }, 202);
   }
 
-  const installationId = String((payload as any).installation?.id ?? "");
-  if (!installationId || !("repository" in payload) || !payload.repository) {
+  const installationObj = isPlainRecord(payload.installation)
+    ? payload.installation
+    : null;
+  const installationId = String(
+    installationObj?.id ?? payload.installationId ?? "",
+  );
+  if (!installationId || !owner || !repo) {
     return c.json({ ok: true, ignored: true }, 202);
   }
 
@@ -186,8 +215,8 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
 
   const repoConfig = await c.env.deps.config.loadRepoConfig({
     installationId,
-    owner: (payload as any).repository.owner.login,
-    repo: (payload as any).repository.name,
+    owner,
+    repo,
   });
 
   if (repoConfig.enabled === false) {
@@ -204,26 +233,28 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     config: repoConfig.parsedJson,
   });
 
-  if (extracted?.commitSha && extracted.baseSha) {
-    const jobsRepo = c.env.deps.repositories.jobs;
-    const existingJob = await jobsRepo.findExistingJobForHead(c.env as any, {
-      owner: extracted.owner,
-      repo: extracted.repo,
-      prNumber: extracted.prNumber,
-      commitSha: extracted.commitSha,
-      trigger: extracted.trigger,
-    });
+  if (extracted) {
+    if (extracted.commitSha && extracted.baseSha) {
+      const jobsRepo = c.env.deps.repositories.jobs;
+      const existingJob = await jobsRepo.findExistingJobForHead(c.env as any, {
+        owner: extracted.owner,
+        repo: extracted.repo,
+        prNumber: extracted.prNumber,
+        commitSha: extracted.commitSha,
+        trigger: extracted.trigger,
+      });
 
-    if (existingJob) {
-      return c.json(
-        {
-          ok: true,
-          duplicate: true,
-          message: existingJob.status === "queued" ? "queued" : "duplicate",
-          job: existingJob,
-        },
-        202,
-      );
+      if (existingJob) {
+        return c.json(
+          {
+            ok: true,
+            duplicate: true,
+            message: existingJob.status === "queued" ? "queued" : "duplicate",
+            job: existingJob,
+          },
+          202,
+        );
+      }
     }
 
     const throttled = await c.env.deps.checkQuota?.({
@@ -239,40 +270,61 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
       return c.json({ ok: true, ignored: true, reason: "quota_exceeded" }, 202);
     }
 
-    const job = await jobsRepo.insertJob(c.env as any, {
-      installationId: extracted.installationId,
-      owner: extracted.owner,
-      repo: extracted.repo,
-      prNumber: extracted.prNumber,
-      prTitle: extracted.prTitle,
-      prAuthor: extracted.prAuthor,
-      commitSha: extracted.commitSha,
-      baseSha: extracted.baseSha,
-      trigger: extracted.trigger,
-      headRef: extracted.headRef,
-      baseRef: extracted.baseRef,
-      configSnapshot: repoConfig.parsedJson,
-    });
+    if (extracted.commitSha && extracted.baseSha) {
+      const jobsRepo = c.env.deps.repositories.jobs;
+      const job = await jobsRepo.insertJob(c.env as any, {
+        installationId: extracted.installationId,
+        owner: extracted.owner,
+        repo: extracted.repo,
+        prNumber: extracted.prNumber,
+        prTitle: extracted.prTitle,
+        prAuthor: extracted.prAuthor,
+        commitSha: extracted.commitSha,
+        baseSha: extracted.baseSha,
+        trigger: extracted.trigger,
+        headRef: extracted.headRef,
+        baseRef: extracted.baseRef,
+        configSnapshot: repoConfig.parsedJson,
+      });
 
-    await jobsRepo.supersedeOlderJobs(c.env as any, {
-      installationId: extracted.installationId,
-      owner: extracted.owner,
-      repo: extracted.repo,
-      prNumber: extracted.prNumber,
-      newJobId: job.id,
-    });
+      await jobsRepo.supersedeOlderJobs(c.env as any, {
+        installationId: extracted.installationId,
+        owner: extracted.owner,
+        repo: extracted.repo,
+        prNumber: extracted.prNumber,
+        newJobId: job.id,
+      });
 
+      await c.env.deps.platform.enqueueReviewJob({
+        jobId: job.id,
+        deliveryId,
+        phase: "prepare",
+        requestId: c.get("requestId"),
+      });
+
+      return c.json({ ok: true, message: "queued", job }, 202);
+    }
+
+    // Mention triggers resolve PR head/base SHAs inside the worker.
     await c.env.deps.platform.enqueueReviewJob({
-      jobId: job.id,
       deliveryId,
-      phase: "prepare",
+      eventName: canonicalEventName,
       requestId: c.get("requestId"),
-    });
+    } as any);
 
-    return c.json({ ok: true, message: "queued", job }, 202);
+    return c.json({ ok: true, message: "queued" }, 202);
   }
 
-  // Events without a concrete job (e.g. PR close cleanup, mention lookups) still get handled by the worker.
+  // Only enqueue non-review events that still need worker-side cleanup (e.g., removing review labels on PR close).
+  const needsCloseLabelCleanup =
+    normalized.eventName === "change_request" &&
+    normalized.payload?.action === "closed" &&
+    repoConfig.parsedJson.review.labels !== false;
+
+  if (!needsCloseLabelCleanup) {
+    return c.json({ ok: true, ignored: true }, 202);
+  }
+
   await c.env.deps.platform.enqueueReviewJob({
     deliveryId,
     eventName: canonicalEventName,

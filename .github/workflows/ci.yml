@@ -12,18 +12,63 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  static:
+    name: Static Analysis & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check build coverage
+        run: npm run check:builds
+
+      - name: Build packages
+        run: npm run build:packages
+
+      - name: Validate package exports
+        run: |
+          npm run check:exports
+          for dir in packages/*/; do
+            echo "publint $dir"
+            (cd "$dir" && npx --no-install publint) || exit 1
+          done
+
+      - name: Static Analysis (Typecheck)
+        run: npm run typecheck && npm run typecheck:all
+
+      - name: Static Analysis (Lint)
+        run: npm run lint
+
+      - name: Build (client bundle)
+        run: npx vite build
+
+      - name: Build (worker bundle, dry run)
+        run: cd apps/worker && npx wrangler deploy --dry-run --outdir=.wrangler/dry
+
   verify:
     name: Verify Stability
+    needs: static
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -31,7 +76,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d codra_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -69,25 +114,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check build coverage
-        run: npm run check:builds
-
-      - name: Build packages
-        run: npm run build:packages
-
-      - name: Validate package exports
-        run: |
-          npm run check:exports
-          for dir in packages/*/; do
-            echo "publint $dir"
-            (cd "$dir" && npx --no-install publint) || exit 1
-          done
-
-      - name: Static Analysis (Typecheck)
-        run: npm run typecheck && npm run typecheck:all
-
-      - name: Static Analysis (Lint)
-        run: npm run lint
+      - name: Build packages, client, and Node server
+        run: npm run build:node
 
       - name: Automated Tests
         run: npm test
@@ -95,27 +123,36 @@ jobs:
       - name: Automated Tests (packages)
         run: npm run test:all
 
-      - name: Build (client bundle)
-        run: npx vite build
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
-      - name: Build (worker bundle, dry run)
-        run: cd apps/worker && npx wrangler deploy --dry-run --outdir=.wrangler/dry
-
-      - name: Install Playwright browsers
-        run: npx playwright install chromium --with-deps
+      - name: Install Playwright Chromium
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium --with-deps
+          else
+            npx playwright install-deps chromium
+          fi
 
       - name: Prepare E2E environment
         run: |
           cp .env.e2e.example .env.e2e
-          node -e "import('postgres').then(async ({default: p}) => { const sql = p('postgresql://postgres:postgres@127.0.0.1:5432/postgres'); await sql\`CREATE DATABASE codra_e2e\`.catch(() => {}); await sql.end(); })"
+          node -e "import('postgres').then(async ({default: p}) => { const sql = p('postgresql://postgres:postgres@127.0.0.1:5432/postgres'); try { await sql\`CREATE DATABASE codra_e2e\`; } catch (err) { if (err?.code !== '42P04') throw err; } finally { await sql.end(); } })"
           DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/codra_e2e npm run migrate
 
       - name: Run Playwright E2E tests
-        run: npm run test:e2e
+        id: e2e
+        run: npx playwright test
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
-        if: failure()
+        if: failure() && steps.e2e.outcome == 'failure'
         with:
           name: playwright-report
           path: playwright-report/

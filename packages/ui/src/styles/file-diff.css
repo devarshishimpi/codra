@@ -4,6 +4,7 @@
 
 /* Base Styles (Light Theme) */
 .aicss-diff {
+  --aicss-ln-w: 44px;
   border-radius: 12px;
   background: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 4px rgba(0, 0, 0, 0.02), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
@@ -13,6 +14,18 @@
   font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 12.5px;
   line-height: 20px;
+}
+
+.aicss-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
 }
 
 .aicss-diff-head {
@@ -37,7 +50,7 @@
   display: block;
   width: 15px;
   height: 15px;
-  color: var(--ui-subtle, #a1a1a1);
+  color: var(--ui-subtle, #57606a);
   flex: none;
 }
 
@@ -63,11 +76,11 @@
 }
 
 .aicss-diff-stat .aicss-diff-add {
-  color: #15a06a;
+  color: #116329;
 }
 
 .aicss-diff-stat .aicss-diff-del {
-  color: #dc2626;
+  color: #b91c1c;
 }
 
 .aicss-diff-actions {
@@ -88,19 +101,24 @@
   scrollbar-width: thin;
 }
 
+.aicss-diff-body:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: -2px;
+}
+
 .aicss-diff-lines {
   position: relative;
   width: max-content;
   min-width: 100%;
 }
 
-/* full-height gutter divider at the line-number edge (32px + 32px = 64px) */
+/* full-height gutter divider at the line-number edge */
 .aicss-diff-lines::before {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 64px;
+  left: calc(var(--aicss-ln-w, 44px) * 2);
   width: 0.5px;
   background: #e6e8eb;
   z-index: 1;
@@ -110,14 +128,14 @@
 .aicss-diff-row {
   position: relative;
   display: grid;
-  grid-template-columns: 32px 32px 18px 1fr;
+  grid-template-columns: var(--aicss-ln-w, 44px) var(--aicss-ln-w, 44px) 18px 1fr;
   align-items: stretch;
 }
 
 .aicss-diff-row .aicss-diff-ln,
 .aicss-diff-row .aicss-diff-sign {
   user-select: none;
-  color: #a1a1a1;
+  color: #57606a;
   font-size: 11px;
 }
 
@@ -153,11 +171,11 @@
 }
 
 .aicss-diff-row.add::before {
-  background: #15a06a;
+  background: #1a7f37;
 }
 
 .aicss-diff-row.del::before {
-  background: repeating-linear-gradient(45deg, #dc2626 0, #dc2626 1.5px, transparent 1.5px, transparent 3px);
+  background: repeating-linear-gradient(45deg, #cf222e 0, #cf222e 1.5px, transparent 1.5px, transparent 3px);
 }
 
 .aicss-diff-row.add {
@@ -166,7 +184,7 @@
 
 .aicss-diff-row.add .aicss-diff-sign,
 .aicss-diff-row.add .aicss-diff-ln.new {
-  color: #15a06a;
+  color: #116329;
 }
 
 .aicss-diff-row.del {
@@ -175,16 +193,16 @@
 
 .aicss-diff-row.del .aicss-diff-sign,
 .aicss-diff-row.del .aicss-diff-ln.old {
-  color: #dc2626;
+  color: #b91c1c;
 }
 
 .aicss-diff-row.hunk {
   background: #f6f8fa;
-  color: #6e7781;
+  color: #57606a;
 }
 
 .aicss-diff-row.hunk code {
-  color: #6e7781;
+  color: #57606a;
 }
 
 /* Syntax tokens in Light Mode */
@@ -192,12 +210,11 @@
 .aicss-diff-row code .str { color: #0a3069; }
 .aicss-diff-row code .fn { color: #8250df; }
 .aicss-diff-row code .num { color: #0550ae; }
-.aicss-diff-row code .cm { color: #6e7781; }
+.aicss-diff-row code .cm { color: #57606a; }
 
 /* ==========================================================================
-   Explicit Light Mode Theme (Overrides any ambient OS dark mode)
+   Explicit Light Mode Theme (Nested inside dark containers)
    ========================================================================== */
-:root:not(.dark) .aicss-diff,
 [data-theme="light"] .aicss-diff,
 [data-mode="light"] .aicss-diff {
   background: #ffffff;
@@ -205,125 +222,102 @@
   border-color: rgba(0, 0, 0, 0.08);
 }
 
-:root:not(.dark) .aicss-diff-head,
 [data-theme="light"] .aicss-diff-head,
 [data-mode="light"] .aicss-diff-head {
   border-bottom-color: #e6e8eb;
 }
 
-:root:not(.dark) .aicss-diff-file,
 [data-theme="light"] .aicss-diff-file,
 [data-mode="light"] .aicss-diff-file {
   color: #1a1a1a;
 }
 
-:root:not(.dark) .aicss-diff-stat .aicss-diff-add,
 [data-theme="light"] .aicss-diff-stat .aicss-diff-add,
 [data-mode="light"] .aicss-diff-stat .aicss-diff-add {
-  color: #15a06a;
+  color: #116329;
 }
 
-:root:not(.dark) .aicss-diff-stat .aicss-diff-del,
 [data-theme="light"] .aicss-diff-stat .aicss-diff-del,
 [data-mode="light"] .aicss-diff-stat .aicss-diff-del {
-  color: #dc2626;
+  color: #b91c1c;
 }
 
-:root:not(.dark) .aicss-diff-lines::before,
 [data-theme="light"] .aicss-diff-lines::before,
 [data-mode="light"] .aicss-diff-lines::before {
   background: #e6e8eb;
 }
 
-:root:not(.dark) .aicss-diff-row .aicss-diff-ln,
 [data-theme="light"] .aicss-diff-row .aicss-diff-ln,
-:root:not(.dark) .aicss-diff-row .aicss-diff-sign,
 [data-theme="light"] .aicss-diff-row .aicss-diff-sign,
 [data-mode="light"] .aicss-diff-row .aicss-diff-ln,
 [data-mode="light"] .aicss-diff-row .aicss-diff-sign {
-  color: #a1a1a1;
+  color: #57606a;
 }
 
-:root:not(.dark) .aicss-diff-row code,
 [data-theme="light"] .aicss-diff-row code,
 [data-mode="light"] .aicss-diff-row code {
   color: #1a1a1a;
 }
 
-:root:not(.dark) .aicss-diff-row.add,
 [data-theme="light"] .aicss-diff-row.add,
 [data-mode="light"] .aicss-diff-row.add {
   background: rgba(26, 127, 55, 0.09);
 }
 
-:root:not(.dark) .aicss-diff-row.add::before,
 [data-theme="light"] .aicss-diff-row.add::before,
 [data-mode="light"] .aicss-diff-row.add::before {
-  background: #15a06a;
+  background: #1a7f37;
 }
 
-:root:not(.dark) .aicss-diff-row.add .aicss-diff-sign,
-:root:not(.dark) .aicss-diff-row.add .aicss-diff-ln.new,
 [data-theme="light"] .aicss-diff-row.add .aicss-diff-sign,
 [data-theme="light"] .aicss-diff-row.add .aicss-diff-ln.new,
 [data-mode="light"] .aicss-diff-row.add .aicss-diff-sign,
 [data-mode="light"] .aicss-diff-row.add .aicss-diff-ln.new {
-  color: #15a06a;
+  color: #116329;
 }
 
-:root:not(.dark) .aicss-diff-row.del,
 [data-theme="light"] .aicss-diff-row.del,
 [data-mode="light"] .aicss-diff-row.del {
   background: rgba(207, 34, 46, 0.09);
 }
 
-:root:not(.dark) .aicss-diff-row.del::before,
 [data-theme="light"] .aicss-diff-row.del::before,
 [data-mode="light"] .aicss-diff-row.del::before {
-  background: repeating-linear-gradient(45deg, #dc2626 0, #dc2626 1.5px, transparent 1.5px, transparent 3px);
+  background: repeating-linear-gradient(45deg, #cf222e 0, #cf222e 1.5px, transparent 1.5px, transparent 3px);
 }
 
-:root:not(.dark) .aicss-diff-row.del .aicss-diff-sign,
-:root:not(.dark) .aicss-diff-row.del .aicss-diff-ln.old,
 [data-theme="light"] .aicss-diff-row.del .aicss-diff-sign,
 [data-theme="light"] .aicss-diff-row.del .aicss-diff-ln.old,
 [data-mode="light"] .aicss-diff-row.del .aicss-diff-sign,
 [data-mode="light"] .aicss-diff-row.del .aicss-diff-ln.old {
-  color: #dc2626;
+  color: #b91c1c;
 }
 
-:root:not(.dark) .aicss-diff-row.hunk,
 [data-theme="light"] .aicss-diff-row.hunk,
 [data-mode="light"] .aicss-diff-row.hunk {
   background: #f6f8fa;
-  color: #6e7781;
+  color: #57606a;
 }
 
-:root:not(.dark) .aicss-diff-row.hunk code,
 [data-theme="light"] .aicss-diff-row.hunk code,
 [data-mode="light"] .aicss-diff-row.hunk code {
-  color: #6e7781;
+  color: #57606a;
 }
 
-:root:not(.dark) .aicss-diff-row code .kw,
 [data-theme="light"] .aicss-diff-row code .kw,
 [data-mode="light"] .aicss-diff-row code .kw { color: #cf222e; }
 
-:root:not(.dark) .aicss-diff-row code .str,
 [data-theme="light"] .aicss-diff-row code .str,
 [data-mode="light"] .aicss-diff-row code .str { color: #0a3069; }
 
-:root:not(.dark) .aicss-diff-row code .fn,
 [data-theme="light"] .aicss-diff-row code .fn,
 [data-mode="light"] .aicss-diff-row code .fn { color: #8250df; }
 
-:root:not(.dark) .aicss-diff-row code .num,
 [data-theme="light"] .aicss-diff-row code .num,
 [data-mode="light"] .aicss-diff-row code .num { color: #0550ae; }
 
-:root:not(.dark) .aicss-diff-row code .cm,
 [data-theme="light"] .aicss-diff-row code .cm,
-[data-mode="light"] .aicss-diff-row code .cm { color: #6e7781; }
+[data-mode="light"] .aicss-diff-row code .cm { color: #57606a; }
 
 /* ==========================================================================
    Dark Mode Theme (Active strictly under .dark, [data-theme="dark"], or [data-mode="dark"])
