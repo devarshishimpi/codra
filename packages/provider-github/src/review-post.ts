@@ -67,7 +67,9 @@ export async function postReview(
     comments: ReviewComment[];
   },
 ) {
-  return withRetry(`createReview ${owner}/${repo}#${pullNumber}`, async () => {
+  return withRetry(
+    `createReview ${owner}/${repo}#${pullNumber}`,
+    async () => {
     // Address by `line` + `side`, or legacy `position`.
     const mapped = input.comments.map((comment, index) => {
       if (typeof comment.line === "number" && comment.line > 0) {
@@ -188,7 +190,9 @@ export async function postReview(
 
     const review = (await response.json()) as { id: number };
     return { id: review.id, postedIndices };
-  });
+    },
+    { retryServerErrors: false },
+  );
 }
 
 // Used by finalize to avoid double-posting when an earlier invocation died.

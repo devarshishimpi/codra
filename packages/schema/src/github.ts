@@ -73,6 +73,10 @@ export type IssueCommentWebhookPayload = {
   };
   comment: {
     body: string;
+    user?: {
+      login?: string | null;
+      type?: string | null;
+    } | null;
   };
 };
 

@@ -226,12 +226,84 @@ describe("Webhook Handling Suite", () => {
 
     const json = (await response.json()) as any;
     expect(response.status).toBe(202);
-    expect(json.message).toBe("queued");
+    expect(json.ignored).toBe(true);
 
     const queue = env.REVIEW_QUEUE as any;
-    expect(queue.sent).toHaveLength(1);
-    expect(queue.sent[0].payload).toBeUndefined();
-    expect(queue.sent[0].eventName).toBe("change_request");
+    expect(queue.sent).toHaveLength(0);
+  });
+
+  it("rejects signed non-object JSON payloads (null, array, primitive) with 400", async () => {
+    for (const raw of ["null", "[1, 2]", '"hello"']) {
+      const signature = await signPayload(env.GITHUB_APP_WEBHOOK_SECRET, raw);
+      const response = await app.request(
+        "http://codra.test/webhook",
+        {
+          method: "POST",
+          headers: {
+            "x-github-event": "pull_request",
+            "x-github-delivery": uniqueName("non-obj"),
+            "x-hub-signature-256": signature,
+            "content-type": "application/json",
+          },
+          body: raw,
+        },
+        env,
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("enforces quota on mention-triggered issue_comment webhooks", async () => {
+    const throttledEnv = createTestEnv(
+      {},
+      {
+        async checkQuota() {
+          return { allowed: false, reason: "plan limit" };
+        },
+      },
+    );
+    const commentPayload = {
+      action: "created",
+      installation: { id: 12345 },
+      repository: {
+        name: uniqueName("repo-comment-quota"),
+        owner: { login: "test-owner" },
+      },
+      issue: {
+        number: 1,
+        pull_request: { url: "https://api.github.com/repos/test-owner/test-repo/pulls/1" },
+      },
+      comment: {
+        id: 124,
+        body: "@codra review",
+        user: { login: "human-dev", type: "User" },
+      },
+    };
+    const body = JSON.stringify(commentPayload);
+    const signature = await signPayload(throttledEnv.GITHUB_APP_WEBHOOK_SECRET, body);
+
+    const response = await app.request(
+      "http://codra.test/webhook",
+      {
+        method: "POST",
+        headers: {
+          "x-github-event": "issue_comment",
+          "x-github-delivery": uniqueName("comment-quota"),
+          "x-hub-signature-256": signature,
+          "content-type": "application/json",
+        },
+        body,
+      },
+      throttledEnv,
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({
+      ok: true,
+      ignored: true,
+      reason: "quota_exceeded",
+    });
+    expect((throttledEnv.REVIEW_QUEUE as any).sent).toHaveLength(0);
   });
 
   it("enqueues mention trigger from issue_comment with canonical comment eventName", async () => {

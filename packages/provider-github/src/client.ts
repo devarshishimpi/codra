@@ -285,29 +285,33 @@ export class GitHubClient {
       detailsUrl?: string;
     },
   ) {
-    return withRetry(`createCheckRun ${owner}/${repo}`, async () => {
-      const response = await this.requestAndCheck(
-        `${repoApiPath(owner, repo)}/check-runs`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            name: "Codra",
-            head_sha: input.headSha,
-            status: "in_progress",
-            details_url: input.detailsUrl,
-            output: {
-              title: input.title,
-              summary: input.summary,
+    return withRetry(
+      `createCheckRun ${owner}/${repo}`,
+      async () => {
+        const response = await this.requestAndCheck(
+          `${repoApiPath(owner, repo)}/check-runs`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
             },
-          }),
-        },
-      );
+            body: JSON.stringify({
+              name: "Codra",
+              head_sha: input.headSha,
+              status: "in_progress",
+              details_url: input.detailsUrl,
+              output: {
+                title: input.title,
+                summary: input.summary,
+              },
+            }),
+          },
+        );
 
-      return (await response.json()) as { id: number };
-    });
+        return (await response.json()) as { id: number };
+      },
+      { retryServerErrors: false },
+    );
   }
 
   async updateCheckRun(

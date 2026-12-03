@@ -1,6 +1,6 @@
 import { memo, useMemo, type CSSProperties } from "react";
 import { CopyButton } from "./copy-button";
-import { highlightLine, langForPath } from "../lib/highlight";
+import { highlightLine, langForPath, type Lang } from "../lib/highlight";
 import { cn } from "../lib/utils";
 import {
   normalizeRows,
@@ -22,6 +22,59 @@ export interface FileDiffProps {
   maxHeight?: number | string;
 }
 
+const DiffRow = memo(function DiffRow({
+  row,
+  lang,
+}: {
+  row: FileDiffRow;
+  lang: Lang;
+}) {
+  if (row.type === "hunk") {
+    return (
+      <div className="aicss-diff-row hunk">
+        <span className="aicss-diff-ln old" />
+        <span className="aicss-diff-ln new" />
+        <span className="aicss-diff-sign" />
+        <code>{row.text}</code>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("aicss-diff-row", row.type)}>
+      <span className="aicss-diff-ln old">{row.old ?? ""}</span>
+      <span className="aicss-diff-ln new">{row.cur ?? ""}</span>
+      <span className="aicss-diff-sign">
+        {row.type === "add" ? (
+          <>
+            <span aria-hidden="true">+</span>
+            <span className="aicss-sr-only">Added line: </span>
+          </>
+        ) : row.type === "del" ? (
+          <>
+            <span aria-hidden="true">-</span>
+            <span className="aicss-sr-only">Removed line: </span>
+          </>
+        ) : null}
+      </span>
+      <code>
+        {lang ? (
+          highlightLine(row.text, lang)
+        ) : (
+          tokenize(row.text).map((tok, j) => (
+            <span
+              key={j}
+              className={tok.t === "txt" ? undefined : tok.t}
+            >
+              {tok.v}
+            </span>
+          ))
+        )}
+      </code>
+    </div>
+  );
+});
+
 export const FileDiff = memo(function FileDiff({
   file,
   rows: initialRows,
@@ -36,26 +89,43 @@ export const FileDiff = memo(function FileDiff({
     [initialRows, diff],
   );
 
-  const displayFile = file || detectedFile || "src/auth.ts";
-  const lang = useMemo(() => langForPath(displayFile), [displayFile]);
+  const displayFile = file || detectedFile || "";
+  const lang = useMemo(
+    () => (displayFile ? langForPath(displayFile) : undefined),
+    [displayFile],
+  );
 
   const added = useMemo(() => rows.filter((r) => r.type === "add").length, [rows]);
   const removed = useMemo(() => rows.filter((r) => r.type === "del").length, [rows]);
 
+  const gutterStyle = useMemo(() => {
+    let maxLine = 0;
+    for (const r of rows) {
+      if (r.old != null && r.old > maxLine) maxLine = r.old;
+      if (r.cur != null && r.cur > maxLine) maxLine = r.cur;
+    }
+    const digits = maxLine > 0 ? String(maxLine).length : 0;
+    if (digits < 4) return undefined;
+    return { "--aicss-ln-w": `${digits + 2}ch` } as CSSProperties;
+  }, [rows]);
+
   const fullText = useMemo(() => {
-    if (diff) return diff;
+    if (diff !== undefined) return diff;
     return rows
       .map((r) => {
+        if (r.type === "hunk") return r.text;
         const prefix = r.type === "add" ? "+" : r.type === "del" ? "-" : " ";
         return `${prefix}${r.text}`;
       })
       .join("\n");
   }, [diff, rows]);
 
+  const mergedStyle = gutterStyle ? { ...gutterStyle, ...style } : style;
+
   return (
-    <div className={cn("aicss-diff", className)} style={style}>
+    <div className={cn("aicss-diff", className)} style={mergedStyle}>
       <div className="aicss-diff-head">
-        <span className="aicss-diff-file-wrap" title={displayFile}>
+        <span className="aicss-diff-file-wrap" title={displayFile || undefined}>
           <svg
             className="aicss-diff-icon"
             viewBox="0 0 24 24"
@@ -72,7 +142,7 @@ export const FileDiff = memo(function FileDiff({
               strokeLinejoin="round"
             />
           </svg>
-          <span className="aicss-diff-file">{displayFile}</span>
+          <span className="aicss-diff-file">{displayFile || "Diff"}</span>
         </span>
         <span className="aicss-diff-stat">
           <span className="aicss-diff-add">+{added}</span>
@@ -87,45 +157,15 @@ export const FileDiff = memo(function FileDiff({
 
       <div
         className="aicss-diff-body"
+        role="region"
+        aria-label={displayFile ? `Diff for ${displayFile}` : "Code diff"}
+        tabIndex={0}
         style={maxHeight ? { maxHeight, overflowY: "auto" } : undefined}
       >
         <div className="aicss-diff-lines">
-          {rows.map((r, i) => {
-            if (r.type === "hunk") {
-              return (
-                <div key={i} className="aicss-diff-row hunk">
-                  <span className="aicss-diff-ln old" />
-                  <span className="aicss-diff-ln new" />
-                  <span className="aicss-diff-sign" />
-                  <code>{r.text}</code>
-                </div>
-              );
-            }
-
-            return (
-              <div key={i} className={cn("aicss-diff-row", r.type)}>
-                <span className="aicss-diff-ln old">{r.old ?? ""}</span>
-                <span className="aicss-diff-ln new">{r.cur ?? ""}</span>
-                <span className="aicss-diff-sign">
-                  {r.type === "add" ? "+" : r.type === "del" ? "-" : ""}
-                </span>
-                <code>
-                  {lang ? (
-                    highlightLine(r.text, lang)
-                  ) : (
-                    tokenize(r.text).map((tok, j) => (
-                      <span
-                        key={j}
-                        className={tok.t === "txt" ? undefined : tok.t}
-                      >
-                        {tok.v}
-                      </span>
-                    ))
-                  )}
-                </code>
-              </div>
-            );
-          })}
+          {rows.map((r, i) => (
+            <DiffRow key={i} row={r} lang={lang} />
+          ))}
         </div>
       </div>
     </div>

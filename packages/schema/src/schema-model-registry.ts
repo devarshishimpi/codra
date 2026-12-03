@@ -4,6 +4,7 @@ export const ModelSamplingConfigSchema = z.object({
   temperature: z.number().min(0).max(2).default(0.7),
   topP: z.number().min(0).max(1).optional(),
   topK: z.number().int().min(1).optional(),
+  // String effort levels ("low" | "medium" | "high") map to OpenAI `reasoning_effort` and fall back to codraDefault on Gemini.
   thinkingBudget: z
     .union([
       z.enum(["off", "auto", "low", "medium", "high"]),

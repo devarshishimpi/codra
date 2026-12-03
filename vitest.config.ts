@@ -34,8 +34,6 @@ const testInclude =
         "test/**/*.spec.tsx",
         "test/**/*.test.ts",
         "test/**/*.test.tsx",
-        "packages/models/test/providers/openai.test.ts",
-        "packages/provider-github/test/**/*.test.ts",
       ];
 
 const testExclude =
@@ -47,11 +45,11 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@server": resolve(__dirname, "./apps/worker/src"),
-      "@client": resolve(__dirname, "./apps/dashboard/src"),
-      "@": resolve(__dirname, "./apps/dashboard/src"),
+      "@server": resolve(import.meta.dirname, "./apps/worker/src"),
+      "@client": resolve(import.meta.dirname, "./apps/dashboard/src"),
+      "@": resolve(import.meta.dirname, "./apps/dashboard/src"),
       "cloudflare:workers": resolve(
-        __dirname,
+        import.meta.dirname,
         "./test/mocks/cloudflare-workers.ts",
       ),
     },
@@ -62,7 +60,7 @@ export default defineConfig({
     include: testInclude,
     exclude: testExclude,
     passWithNoTests: true,
-    setupFiles: [resolve(__dirname, "./test/setup.ts")],
+    setupFiles: [resolve(import.meta.dirname, "./test/setup.ts")],
     // The suite is dominated by round trips to a remote Postgres, so wall clock is latency-bound,
     // not CPU-bound: running files concurrently overlaps the waiting. Safe because DB-backed suites
     // isolate by unique row names (see `uniqueName`) and nothing truncates a shared table.

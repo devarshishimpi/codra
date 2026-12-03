@@ -21,15 +21,25 @@ export function incrementalDiffCacheKey(
   return `diff:${jobId}:${previousCommitSha}..${newHeadSha}`;
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/i;
+
 async function getOrFetchCachedDiff(
   env: Pick<ReviewRuntime, "kv">,
   cacheKey: string,
   fetchDiff: () => Promise<string>,
+  cacheReadFailureMessage: string,
   cacheFailureMessage: string,
 ): Promise<string> {
-  const cached = await env.kv.get(cacheKey);
-  if (cached != null) {
-    return cached;
+  try {
+    const cached = await env.kv.get(cacheKey);
+    if (cached != null) {
+      return cached;
+    }
+  } catch (error) {
+    logger.warn(
+      cacheReadFailureMessage,
+      error instanceof Error ? error : new Error(String(error)),
+    );
   }
 
   const rawDiff = await fetchDiff();
@@ -57,6 +67,7 @@ export async function getDiffFiles(
     env,
     diffCacheKey(job.id),
     () => github.getPullRequestDiff(job.owner, job.repo, job.prNumber),
+    `Failed to read cached PR diff for job ${job.id}; fetching from GitHub`,
     `Failed to cache PR diff for job ${job.id}; it will be re-fetched on the next phase`,
   );
 
@@ -86,20 +97,23 @@ export async function getIncrementalDiffFiles(
   newHeadSha: string,
   maxFiles: number = reviewMaxFilesRange.default,
 ): Promise<{ files: FileDiff[]; skipped: number }> {
-  if (!previousCommitSha?.trim() || !newHeadSha?.trim()) {
+  const prevSha = previousCommitSha?.trim() ?? "";
+  const headSha = newHeadSha?.trim() ?? "";
+  if (!prevSha || !headSha) {
     throw new Error("Incremental diff requires non-empty commit SHAs");
+  }
+  if (!COMMIT_SHA_RE.test(prevSha) || !COMMIT_SHA_RE.test(headSha)) {
+    throw new Error("Incremental diff requires valid hex commit SHAs");
+  }
+  if (prevSha.toLowerCase() === headSha.toLowerCase()) {
+    return { files: [], skipped: 0 };
   }
 
   const rawDiff = await getOrFetchCachedDiff(
     env,
-    incrementalDiffCacheKey(job.id, previousCommitSha, newHeadSha),
-    () =>
-      github.getCompareDiff(
-        job.owner,
-        job.repo,
-        previousCommitSha,
-        newHeadSha,
-      ),
+    incrementalDiffCacheKey(job.id, prevSha, headSha),
+    () => github.getCompareDiff(job.owner, job.repo, prevSha, headSha),
+    `Failed to read cached incremental diff for job ${job.id}; fetching from GitHub`,
     `Failed to cache incremental diff for job ${job.id}; it will be re-fetched on the next phase`,
   );
 
@@ -126,6 +140,7 @@ export async function getOrFetchRawDiffForCompletedJob(
     diffCacheKey(job.id),
     () =>
       github.getCompareDiff(job.owner, job.repo, job.baseSha, job.commitSha),
+    `Failed to read cached reconstructed diff for job ${job.id}; fetching from GitHub`,
     `Failed to cache reconstructed diff for job ${job.id}`,
   );
 }

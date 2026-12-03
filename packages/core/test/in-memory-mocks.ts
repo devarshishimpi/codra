@@ -1,4 +1,5 @@
 import type { ParsedReviewComment } from "@codraoss/schema";
+import type { WebhookEventName, WebhookPayload } from "@codraoss/schema/webhook";
 import type {
   PersistedReviewJob,
   ReviewFormatter,
@@ -177,4 +178,90 @@ export function createMockFormatter(): ReviewFormatter {
     formatReviewOverview: ({ commitSha, postedFindings }) =>
       `### Codra Review\nReviewed ${commitSha.slice(0, 7)}: ${postedFindings} posted`,
   };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Test-only normalizer so core unit tests can seed raw GitHub-shaped fixtures without importing provider-github.
+export function defaultTestNormalizePayload(
+  eventName: string,
+  payload: unknown,
+): { eventName: WebhookEventName; payload: WebhookPayload } | null {
+  if (!isPlainRecord(payload)) return null;
+  const raw = payload as any;
+
+  if (eventName === "pull_request" || eventName === "change_request") {
+    if (isPlainRecord(payload.changeRequest) && isPlainRecord(payload.repository)) {
+      return { eventName: "change_request", payload: raw as WebhookPayload };
+    }
+    if (isPlainRecord(raw.pull_request) && isPlainRecord(raw.repository)) {
+      return {
+        eventName: "change_request",
+        payload: {
+          action: raw.action,
+          installationId: String(raw.installation?.id ?? raw.installationId ?? ""),
+          repository: {
+            owner:
+              typeof raw.repository?.owner === "string"
+                ? raw.repository.owner
+                : (raw.repository?.owner?.login ?? ""),
+            name: raw.repository?.name ?? "",
+          },
+          changeRequest: {
+            number: raw.pull_request.number,
+            title: raw.pull_request.title,
+            author: raw.pull_request.user?.login ?? "",
+            head: {
+              sha: raw.pull_request.head?.sha ?? "",
+              ref: raw.pull_request.head?.ref ?? "",
+            },
+            base: {
+              sha: raw.pull_request.base?.sha ?? "",
+              ref: raw.pull_request.base?.ref ?? "",
+            },
+            draft: Boolean(raw.pull_request.draft),
+            body: raw.pull_request.body ?? null,
+          },
+        },
+      };
+    }
+  }
+
+  if (eventName === "issue_comment" || eventName === "comment") {
+    if (
+      isPlainRecord(payload.issue) &&
+      "isChangeRequest" in payload.issue &&
+      isPlainRecord(payload.comment) &&
+      isPlainRecord(payload.repository)
+    ) {
+      return { eventName: "comment", payload: raw as WebhookPayload };
+    }
+    if (isPlainRecord(raw.comment) && isPlainRecord(raw.issue) && isPlainRecord(raw.repository)) {
+      return {
+        eventName: "comment",
+        payload: {
+          action: raw.action,
+          installationId: String(raw.installation?.id ?? raw.installationId ?? ""),
+          repository: {
+            owner:
+              typeof raw.repository?.owner === "string"
+                ? raw.repository.owner
+                : (raw.repository?.owner?.login ?? ""),
+            name: raw.repository?.name ?? "",
+          },
+          issue: {
+            number: raw.issue.number,
+            isChangeRequest: !!raw.issue.pull_request,
+          },
+          comment: {
+            body: typeof raw.comment.body === "string" ? raw.comment.body : "",
+          },
+        },
+      };
+    }
+  }
+
+  return null;
 }

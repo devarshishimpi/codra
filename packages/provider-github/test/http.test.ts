@@ -3,10 +3,12 @@ import { GitHubError, assertResponseOk, withRetry } from "../src/http";
 import { logger } from "@codraoss/core/logger";
 
 describe("GitHubError", () => {
-  it("carries headers when provided", () => {
+  it("extracts allowlisted serializable headers and drops sensitive ones", () => {
     const headers = new Headers({
       "x-ratelimit-reset": "1700000000",
       "retry-after": "60",
+      "set-cookie": "session=secret",
+      "x-oauth-scopes": "repo",
     });
     const error = new GitHubError(
       403,
@@ -20,9 +22,14 @@ describe("GitHubError", () => {
     expect(error.body).toBe("API rate limit exceeded");
     expect(error.path).toBe("/repos/owner/repo");
     expect(error.message).toBe("Request failed");
-    expect(error.headers).toBe(headers);
-    expect(error.headers?.get("x-ratelimit-reset")).toBe("1700000000");
-    expect(error.headers?.get("retry-after")).toBe("60");
+    expect(error.headers).toEqual({
+      "x-ratelimit-reset": "1700000000",
+      "retry-after": "60",
+    });
+    expect(JSON.parse(JSON.stringify(error.headers))).toEqual({
+      "x-ratelimit-reset": "1700000000",
+      "retry-after": "60",
+    });
   });
 
   it("handles omitted headers gracefully", () => {
@@ -37,10 +44,11 @@ describe("assertResponseOk", () => {
     await expect(assertResponseOk(response, "/test", "Test")).resolves.toBeUndefined();
   });
 
-  it("throws GitHubError carrying response headers on error", async () => {
+  it("throws GitHubError carrying allowlisted response headers on error", async () => {
     const headers = new Headers({
       "x-ratelimit-reset": "1700005000",
       "retry-after": "30",
+      "set-cookie": "secret=1",
     });
     const response = new Response("API rate limit exceeded for user ID 12345", {
       status: 403,
@@ -59,9 +67,10 @@ describe("assertResponseOk", () => {
     expect(gitHubError.status).toBe(403);
     expect(gitHubError.body).toContain("API rate limit exceeded");
     expect(gitHubError.path).toBe("/repos/owner/repo/pulls");
-    expect(gitHubError.headers).toBeDefined();
-    expect(gitHubError.headers?.get("x-ratelimit-reset")).toBe("1700005000");
-    expect(gitHubError.headers?.get("retry-after")).toBe("30");
+    expect(gitHubError.headers).toEqual({
+      "x-ratelimit-reset": "1700005000",
+      "retry-after": "30",
+    });
   });
 });
 
@@ -230,7 +239,8 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to secondary rate limit backoff when no headers present", async () => {
+  it("falls back to secondary rate limit backoff with jitter when no headers present", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5); // jitterFactor = 1.0
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const warnSpy = vi.spyOn(logger, "warn");
 
@@ -251,8 +261,7 @@ describe("withRetry", () => {
     const promise = withRetry("testSecondaryBackoff", fn, 2);
 
     const expectedDelay = Math.pow(2, 1) * 30000; // 60,000 ms
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalled());
 
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(`in ${expectedDelay}ms`),
@@ -267,7 +276,8 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to exponential backoff for other errors without headers", async () => {
+  it("falls back to exponential backoff with jitter for other errors without headers", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5); // jitterFactor = 1.0
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const warnSpy = vi.spyOn(logger, "warn");
 
@@ -288,8 +298,7 @@ describe("withRetry", () => {
     const promise = withRetry("test500Backoff", fn, 2);
 
     const expectedDelay = Math.pow(2, 1) * 1000; // 2000 ms
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalled());
 
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(`in ${expectedDelay}ms`),
@@ -316,5 +325,110 @@ describe("withRetry", () => {
 
     await expect(withRetry("testForbidden", fn, 2)).rejects.toThrow("Forbidden");
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("prioritizes retry-after over x-ratelimit-reset and ignores x-ratelimit-reset on 5xx errors", async () => {
+    const fixedNow = 1_000_000_000_000;
+    vi.setSystemTime(fixedNow);
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+
+    const farReset = String(Math.floor(fixedNow / 1000) + 3600);
+    let callCount = 0;
+    const fn = vi.fn(async () => {
+      callCount++;
+      if (callCount === 1) {
+        throw new GitHubError(
+          403,
+          "secondary rate limit",
+          "/repos/o/r",
+          "Secondary",
+          new Headers({ "retry-after": "10", "x-ratelimit-reset": farReset }),
+        );
+      }
+      if (callCount === 2) {
+        throw new GitHubError(
+          502,
+          "Bad Gateway",
+          "/repos/o/r",
+          "502",
+          new Headers({ "x-ratelimit-reset": farReset, "x-ratelimit-remaining": "4999" }),
+        );
+      }
+      return "ok";
+    });
+
+    const promise = withRetry("testPrecedence", fn, 2);
+    await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 10_000));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // 502 attempt 2 must use exponential backoff (4000ms), NOT x-ratelimit-reset (3600s)
+    await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 4_000));
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    await expect(promise).resolves.toBe("ok");
+  });
+
+  it("detects 403 rate limits from x-ratelimit-remaining: 0 even when body is <unreadable>, and parses HTTP-date retry-after", async () => {
+    const fixedNow = 1_700_000_000_000;
+    vi.setSystemTime(fixedNow);
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const httpDate = new Date(fixedNow + 12_000).toUTCString();
+
+    let calls = 0;
+    const fn = vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        throw new GitHubError(
+          403,
+          "<unreadable>",
+          "/repos/o/r",
+          "403",
+          new Headers({ "x-ratelimit-remaining": "0", "retry-after": httpDate }),
+        );
+      }
+      return "ok";
+    });
+
+    const promise = withRetry("testHttpDate", fn, 2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 12_000);
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(promise).resolves.toBe("ok");
+  });
+
+  it("fails fast when retry-after or x-ratelimit-reset exceeds maxDelayMs", async () => {
+    const fn = vi.fn(async () => {
+      throw new GitHubError(
+        429,
+        "Too Many Requests",
+        "/repos/o/r",
+        "Long retry",
+        new Headers({ "retry-after": "3600" }),
+      );
+    });
+
+    await expect(withRetry("testCap", fn, 2)).rejects.toThrow("Long retry");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips 5xx/timeout retries when retryServerErrors is false and supports AbortSignal", async () => {
+    const fn502 = vi.fn(async () => {
+      throw new GitHubError(502, "Bad Gateway", "/repos/o/r", "Bad Gateway");
+    });
+    await expect(
+      withRetry("testNoPost502", fn502, { retryServerErrors: false }),
+    ).rejects.toThrow("Bad Gateway");
+    expect(fn502).toHaveBeenCalledTimes(1);
+
+    const controller = new AbortController();
+    const fnAbort = vi.fn(async () => {
+      throw new GitHubError(429, "Too Many Requests", "/r", "429", new Headers({ "retry-after": "30" }));
+    });
+    const abortedPromise = withRetry("testAbort", fnAbort, { signal: controller.signal });
+    await vi.waitFor(() => expect(fnAbort).toHaveBeenCalledTimes(1));
+    controller.abort(new Error("cancelled"));
+    await expect(abortedPromise).rejects.toThrow("cancelled");
   });
 });

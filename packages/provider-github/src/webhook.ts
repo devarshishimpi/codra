@@ -8,7 +8,7 @@ import type {
 } from "@codraoss/schema/github";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function normalizeGitHubWebhook(
@@ -20,11 +20,11 @@ export function normalizeGitHubWebhook(
   }
 
   if (eventName === "pull_request" || eventName === "change_request") {
-    if ("changeRequest" in payload) {
+    if (isRecord(payload.changeRequest) && isRecord(payload.repository)) {
       return { eventName: "change_request", payload: payload as unknown as WebhookPayload };
     }
     const prPayload = payload as unknown as PullRequestWebhookPayload;
-    if (prPayload.pull_request) {
+    if (isRecord(prPayload.pull_request) && isRecord(prPayload.repository)) {
       return {
         eventName: "change_request",
         payload: {
@@ -60,11 +60,25 @@ export function normalizeGitHubWebhook(
   }
 
   if (eventName === "issue_comment" || eventName === "comment") {
-    if (isRecord(payload.issue) && "isChangeRequest" in payload.issue) {
+    if (
+      isRecord(payload.issue) &&
+      "isChangeRequest" in payload.issue &&
+      isRecord(payload.comment) &&
+      isRecord(payload.repository)
+    ) {
       return { eventName: "comment", payload: payload as unknown as WebhookPayload };
     }
     const icPayload = payload as unknown as IssueCommentWebhookPayload;
-    if (icPayload.comment && icPayload.issue) {
+    if (isRecord(icPayload.comment) && isRecord(icPayload.issue) && isRecord(icPayload.repository)) {
+      const commentUser = isRecord(icPayload.comment.user)
+        ? icPayload.comment.user
+        : null;
+      const author =
+        typeof commentUser?.login === "string" ? commentUser.login : undefined;
+      const isBot =
+        commentUser?.type === "Bot" ||
+        (author ? author.toLowerCase().endsWith("[bot]") : false);
+
       return {
         eventName: "comment",
         payload: {
@@ -84,7 +98,9 @@ export function normalizeGitHubWebhook(
             isChangeRequest: !!icPayload.issue.pull_request,
           },
           comment: {
-            body: icPayload.comment.body ?? "",
+            body: typeof icPayload.comment.body === "string" ? icPayload.comment.body : "",
+            ...(author !== undefined ? { author } : {}),
+            ...(commentUser !== null ? { isBot } : {}),
           },
         },
       };

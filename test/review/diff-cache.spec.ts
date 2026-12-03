@@ -227,7 +227,50 @@ describe("getIncrementalDiffFiles", () => {
     await expect(
       getIncrementalDiffFiles({ kv }, job, github, config, "aaa111", "  "),
     ).rejects.toThrow(/non-empty commit SHAs/i);
+    await expect(
+      getIncrementalDiffFiles({ kv }, job, github, config, "aaa111..bbb222", "ccc333"),
+    ).rejects.toThrow(/valid hex commit SHAs/i);
     expect(github.getCompareDiff).not.toHaveBeenCalled();
     expect(kv.get).not.toHaveBeenCalled();
+  });
+
+  it("short-circuits identical commit SHAs without calling getCompareDiff or KV", async () => {
+    const kv = makeKv();
+    const github = {
+      getCompareDiff: vi.fn(async () => ""),
+    };
+
+    const result = await getIncrementalDiffFiles(
+      { kv },
+      job,
+      github,
+      config,
+      "aaa111",
+      "AAA111",
+    );
+
+    expect(result).toEqual({ files: [], skipped: 0 });
+    expect(github.getCompareDiff).not.toHaveBeenCalled();
+    expect(kv.get).not.toHaveBeenCalled();
+  });
+
+  it("falls back to getCompareDiff when KV read throws", async () => {
+    const kv = makeKv();
+    kv.get.mockRejectedValueOnce(new Error("kv read timeout"));
+    const github = {
+      getCompareDiff: vi.fn(async () => fileDiff("src/fallback.ts")),
+    };
+
+    const result = await getIncrementalDiffFiles(
+      { kv },
+      job,
+      github,
+      config,
+      "aaa111",
+      "bbb222",
+    );
+
+    expect(github.getCompareDiff).toHaveBeenCalledTimes(1);
+    expect(result.files.map((file) => file.path)).toEqual(["src/fallback.ts"]);
   });
 });

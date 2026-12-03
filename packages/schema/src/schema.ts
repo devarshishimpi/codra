@@ -36,6 +36,7 @@ import {
   defaultRepoConfig,
 } from "./schema-repo-config";
 import {
+  DEFAULT_MENTION_TRIGGER,
   KIMI_K2_5_MODEL,
   KIMI_K2_6_MODEL,
   DEPRECATED_MODEL_ALIASES,
@@ -82,6 +83,7 @@ export {
   defaultRepoConfig,
 };
 export {
+  DEFAULT_MENTION_TRIGGER,
   KIMI_K2_5_MODEL,
   KIMI_K2_6_MODEL,
   DEPRECATED_MODEL_ALIASES,
