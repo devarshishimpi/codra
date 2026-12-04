@@ -10,7 +10,7 @@ on:
 jobs:
   trigger:
     name: Trigger codra-web deployment
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     steps:
       - name: Dispatch to codra-web
         uses: actions/github-script@v9

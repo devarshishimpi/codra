@@ -20,7 +20,7 @@ permissions:
 jobs:
   static:
     name: Static Analysis & Build
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -64,7 +64,7 @@ jobs:
   verify:
     name: Verify Stability
     needs: static
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     timeout-minutes: 20
     services:
       postgres:
