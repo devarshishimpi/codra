@@ -102,6 +102,8 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
 | `model.fallbacks` | Ordered fallback model IDs tried if the primary fails. |
 | `model.size_overrides` | Model chains selected when total PR line count is under a configured threshold. |
 
+For a practical walkthrough of repository-specific review rules, see [AI code review tools for repo conventions](/blog/ai-code-review-custom-rules-repo-conventions). Codra's `review.custom_rules` are entered in the dashboard; repository files such as `AGENTS.md` and `CONTRIBUTING.md` are not read as rule sources today.
+
 <h2 id="model-routing">Model Routing</h2>
 
 Model routing chooses stable Codra model IDs from DB-backed model configs. The provider-specific model name is stored in dashboard model configuration and is the value sent to the provider at runtime.
