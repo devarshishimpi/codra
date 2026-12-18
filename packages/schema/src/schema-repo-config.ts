@@ -51,6 +51,8 @@ export const reviewConfigSchema = z.object({
   full_file_context: z.boolean().default(false),
   // Opt-in: on synchronize events, review only what changed since the last reviewed commit.
   incremental: z.boolean().default(false),
+  max_review_rounds: z.number().int().min(1).max(20).default(3),
+  convergence_action: z.enum(["restrict", "stop"]).default("restrict"),
   min_severity: z.enum(reviewSeverities).default("P2"),
   language_gates: z
     .record(
