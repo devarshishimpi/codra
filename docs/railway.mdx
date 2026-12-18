@@ -248,7 +248,7 @@ When prompted, enter your Railway public connection string.
 | `GITHUB_CLIENT_ID` | Yes | OAuth Client ID for dashboard authentication. | `Iv1.abc123xyz` |
 | `GITHUB_CLIENT_SECRET` | Yes | OAuth Client Secret for dashboard authentication. | `secret_oauth_token` |
 | `LLM_CONFIG_ENCRYPTION_KEY` | Yes | 32-byte hex key for encrypting provider keys in PostgreSQL. | `64_character_hex_string` |
-| `DASHBOARD_ALLOWED_USERS` | No | Comma-separated list of GitHub logins allowed into dashboard. | `your_github_username` |
+| `DASHBOARD_ALLOWED_USERS` | Yes | Comma-separated list of GitHub logins allowed into dashboard. | `your_github_username` |
 | `START_API` | No | Set to `false` to disable HTTP server on dedicated worker nodes. | `true` |
 | `START_WORKER` | No | Set to `false` to disable BullMQ worker on dedicated API nodes. | `true` |
 | `ENVIRONMENT` | No | Runtime environment name. | `production` |

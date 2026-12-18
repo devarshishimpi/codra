@@ -46,6 +46,15 @@ export function createNodeEnv(stubs: {
     return val;
   };
 
+  const allowedUsers = process.env.DASHBOARD_ALLOWED_USERS;
+  if (!allowedUsers || allowedUsers.trim() === "") {
+    throw new Error(
+      "Missing required environment variable: DASHBOARD_ALLOWED_USERS\n" +
+        "Set it to a comma-separated list of GitHub usernames that are allowed to access the dashboard.\n" +
+        "Example: DASHBOARD_ALLOWED_USERS=your-github-username",
+    );
+  }
+
   return {
     ...stubs,
     REVIEW_ORCHESTRATOR: stubs.REVIEW_ORCHESTRATOR,
@@ -58,8 +67,7 @@ export function createNodeEnv(stubs: {
     GITHUB_CLIENT_SECRET: requireEnv("GITHUB_CLIENT_SECRET"),
     AUTH_CALLBACK_URL: requireEnv("AUTH_CALLBACK_URL"),
     APP_URL: requireEnv("APP_URL"),
-    DASHBOARD_ALLOWED_USERS:
-      process.env.DASHBOARD_ALLOWED_USERS || "devarshishimpi",
+    DASHBOARD_ALLOWED_USERS: allowedUsers,
     LLM_CONFIG_ENCRYPTION_KEY: requireEnv("LLM_CONFIG_ENCRYPTION_KEY"),
     BOT_USERNAME: process.env.BOT_USERNAME || "codra-app",
     ENVIRONMENT: process.env.ENVIRONMENT || "development",
