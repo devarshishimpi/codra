@@ -14,6 +14,7 @@ import {
   reviewVerdicts,
   reviewCategories,
   llmApiFormats,
+  jobOutcomes,
 } from "./schema-enums";
 import {
   claimTypes,
@@ -61,6 +62,7 @@ export {
   reviewVerdicts,
   reviewCategories,
   llmApiFormats,
+  jobOutcomes,
 };
 export {
   claimTypes,
@@ -259,6 +261,9 @@ export const jobSummarySchema = z.object({
   configSnapshot: repoConfigSchema.nullable().optional(),
   retryOfJobId: z.uuid().nullable().optional(),
   reviewRound: z.number().int().positive().default(1),
+  outcome: z.enum(jobOutcomes).nullable().optional(),
+  revertedByPrNumber: z.number().int().nullable().optional(),
+  revertedAt: dateStringSchema.nullable().optional(),
 });
 
 export const jobsQuerySchema = z.object({
