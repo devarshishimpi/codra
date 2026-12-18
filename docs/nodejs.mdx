@@ -33,6 +33,7 @@ Set these variables in your deployment environment or in a `.env` file at the ro
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret. | `secret_oauth_token` |
 | `AUTH_CALLBACK_URL` | Public OAuth callback endpoint. Must match GitHub Developer settings. | `https://codra.example.com/api/auth/callback` |
 | `APP_URL` | Public base URL of your Codra instance. | `https://codra.example.com` |
+| `DASHBOARD_ALLOWED_USERS` | Comma-separated list of GitHub logins allowed into the dashboard. | `your_github_username` |
 | `LLM_CONFIG_ENCRYPTION_KEY` | 32-byte hex key for encrypting provider keys in PostgreSQL. | `64_character_hex_string` |
 
 ### Optional Variables
@@ -42,7 +43,6 @@ Set these variables in your deployment environment or in a `.env` file at the ro
 | `PORT` | `3000` | Port the internal HTTP server binds to (`0.0.0.0`). |
 | `START_API` | `true` | Set to `false` to disable HTTP server on background worker nodes. |
 | `START_WORKER` | `true` | Set to `false` to disable the BullMQ worker on web API nodes. |
-| `DASHBOARD_ALLOWED_USERS` | `devarshishimpi` | Comma-separated list of GitHub logins allowed into dashboard. |
 | `BOT_USERNAME` | `codra-app` | Bot username referenced in PR review comments. |
 | `REDIS_INSECURE_TLS` | `false` | Set to `true` to disable TLS verification for self-signed Redis. |
 | `ENVIRONMENT` | `production` | Runtime environment name. |
