@@ -67,4 +67,12 @@ describe("createNodeEnv", () => {
 
     expect(env.DASHBOARD_ALLOWED_USERS).toBe("alice,bob");
   });
+
+  it("accepts and passes through mixed empty segments when at least one username is present", () => {
+    envRecord.DASHBOARD_ALLOWED_USERS = ",alice,";
+
+    const env = createNodeEnv(stubs);
+
+    expect(env.DASHBOARD_ALLOWED_USERS).toBe(",alice,");
+  });
 });
