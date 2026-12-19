@@ -73,6 +73,13 @@ export interface JobStore {
     commitSha: string;
     trigger: "auto" | "mention";
   }): Promise<PersistedReviewJob | null>;
+  findLatestDoneJobByCommitOrPrTitle(input: {
+    repositoryId?: number;
+    owner: string;
+    repo: string;
+    commitSha?: string | null;
+    prTitle?: string | null;
+  }): Promise<PersistedReviewJob | null>;
 
   recoverExpiredJobLeases(maxCount: number): Promise<{
     requeuedJobIds: string[];
@@ -97,6 +104,7 @@ export interface JobStore {
 
   updateJobCheckRun(jobId: string, checkRunId: number): Promise<void>;
   markJobCheckRunCompleted(jobId: string): Promise<void>;
+  markJobReverted(jobId: string, revertedByPrNumber: number): Promise<void>;
   completePreparationStep(jobId: string, fileCount: number): Promise<void>;
   updateJobStep(
     jobId: string,

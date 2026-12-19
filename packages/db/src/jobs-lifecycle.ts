@@ -1,6 +1,7 @@
 import type { DbEnv } from "./env";
+import { hexToBytes } from "@codraoss/schema/hex";
 import { queryRows } from "./client";
-import type { JobRow } from "./jobs-mapping";
+import { type JobRow, mapJob } from "./jobs-mapping";
 import { markSystemActive } from "./jobs-activity";
 
 export async function updateJobCheckRun(
@@ -346,4 +347,72 @@ export async function supersedeOlderJobs(
   );
 
   return rows.length;
+}
+
+export async function findLatestDoneJobByCommitOrPrTitle(
+  env: DbEnv,
+  input: {
+    repositoryId?: number;
+    owner: string;
+    repo: string;
+    commitSha?: string | null;
+    prTitle?: string | null;
+  },
+) {
+  const byRepo =
+    input.repositoryId != null
+      ? "j.repository_id = $1"
+      : "r.owner = $1 AND r.repo = $2";
+  const repoParams: unknown[] =
+    input.repositoryId != null
+      ? [input.repositoryId]
+      : [input.owner, input.repo];
+
+  const findDoneBy = async (
+    column: "commit_sha" | "pr_title",
+    value: Uint8Array | string,
+  ) => {
+    const [row] = await queryRows<JobRow>(
+      env,
+      `SELECT j.*, r.owner, r.repo, r.installation_id
+       FROM jobs j
+       JOIN repositories r ON j.repository_id = r.id
+       WHERE ${byRepo} AND j.${column} = $${repoParams.length + 1} AND j.status = 'done'
+       ORDER BY j.created_at DESC
+       LIMIT 1`,
+      [...repoParams, value],
+    );
+    return row ? mapJob(row) : null;
+  };
+
+  const commitSha = input.commitSha?.trim();
+  if (
+    commitSha &&
+    (commitSha.length === 40 || commitSha.length === 64) &&
+    /^[0-9a-f]+$/i.test(commitSha)
+  ) {
+    const match = await findDoneBy("commit_sha", hexToBytes(commitSha));
+    if (match) return match;
+  }
+
+  const prTitle = input.prTitle?.trim();
+  return prTitle ? findDoneBy("pr_title", prTitle) : null;
+}
+
+export async function markJobReverted(
+  env: DbEnv,
+  jobId: string,
+  revertedByPrNumber: number,
+): Promise<void> {
+  await queryRows(
+    env,
+    `
+      UPDATE jobs
+      SET outcome = 'reverted',
+          reverted_by_pr_number = COALESCE(reverted_by_pr_number, $2),
+          reverted_at = COALESCE(reverted_at, now())
+      WHERE id = $1
+    `,
+    [jobId, revertedByPrNumber],
+  );
 }
