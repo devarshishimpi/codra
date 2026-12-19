@@ -6,7 +6,9 @@ import {
   VerdictPill,
   MetaChip,
   AuthorAvatar,
+  CompactRoundBadge,
 } from "@client/components/features/job-detail/job-chips";
+import { getMaxReviewRounds } from "@client/components/features/job-detail/job-chip-utils";
 import { cn } from "@codraoss/ui/utils";
 import { formatDateTime } from "@client/lib/timezone";
 import {
@@ -58,7 +60,7 @@ const COLUMN_CLASSES: Record<Column, string> = {
   verdict: "hidden xl:table-cell w-[108px]",
   repo: "hidden md:table-cell w-[176px]",
   commit: "hidden 2xl:table-cell w-[96px]",
-  pr: "hidden xl:table-cell w-[76px]",
+  pr: "hidden xl:table-cell w-[104px]",
   updated: "w-[84px]",
   author: "w-12 pr-4",
 };
@@ -125,7 +127,13 @@ function JobMobileCard({ job }: { job: JobSummary }) {
         <MetaChip icon={FolderGit2} title={`${job.owner}/${job.repo}`}>
           {job.owner}/{job.repo}
         </MetaChip>
-        <MetaChip icon={GitPullRequest}>#{job.prNumber}</MetaChip>
+        <span className="flex shrink-0 items-center gap-1.5">
+          <MetaChip icon={GitPullRequest}>#{job.prNumber}</MetaChip>
+          <CompactRoundBadge
+            reviewRound={job.reviewRound}
+            maxRounds={getMaxReviewRounds(job.configSnapshot)}
+          />
+        </span>
       </div>
     </Link>
   );
@@ -313,9 +321,15 @@ export function JobsTable({
 
                     {show("pr") && (
                       <td className={cn(CELL, COLUMN_CLASSES.pr)}>
-                        <MetaChip icon={GitPullRequest} mono>
-                          #{job.prNumber}
-                        </MetaChip>
+                        <span className="flex items-center gap-1.5">
+                          <MetaChip icon={GitPullRequest} mono>
+                            #{job.prNumber}
+                          </MetaChip>
+                          <CompactRoundBadge
+                            reviewRound={job.reviewRound}
+                            maxRounds={getMaxReviewRounds(job.configSnapshot)}
+                          />
+                        </span>
                       </td>
                     )}
 

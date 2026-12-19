@@ -1,8 +1,18 @@
 // Row vocabulary shared with the job detail page, mirroring the jobs table.
 import { useState, type ReactNode } from "react";
-import { CheckCircle2, MessageSquare, type LucideIcon } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  MessageSquare,
+  Repeat,
+  type LucideIcon,
+} from "lucide-react";
 import { cn } from "@codraoss/ui/utils";
 import { STATUS_DOT, jobDuration, statusLabel } from "@client/lib/job-format";
+import {
+  DEFAULT_MAX_REVIEW_ROUNDS,
+  normalizeReviewRound,
+} from "./job-chip-utils";
 
 import type { JobDetail, JobSummary } from "@codraoss/schema";
 
@@ -103,6 +113,78 @@ export function OutlinePill({
         <Icon size={11} strokeWidth={2.25} className={cn("shrink-0", tone)} />
       )}
       <span className="truncate">{children}</span>
+    </span>
+  );
+}
+
+export function ReviewRoundBadge({
+  reviewRound,
+  maxRounds,
+}: {
+  reviewRound?: number | null;
+  maxRounds?: number;
+}) {
+  const round = normalizeReviewRound(reviewRound);
+  const threshold = maxRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+  const pastCap = round > threshold;
+  const label =
+    maxRounds !== undefined ? `Round ${round} of ${maxRounds}` : `Round ${round}`;
+  const title = pastCap
+    ? `Convergence threshold reached (round ${round} exceeds limit of ${threshold})`
+    : maxRounds !== undefined
+      ? `Review round ${round} of ${maxRounds}`
+      : `Review round ${round}`;
+  const Icon = pastCap ? AlertTriangle : Repeat;
+
+  return (
+    <span
+      className={cn(
+        "inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium leading-none tabular-nums",
+        pastCap
+          ? "border-warning-border bg-warning-bg text-warning"
+          : "border-ui-line text-ui-default",
+      )}
+      title={title}
+      data-convergence-warning={pastCap ? "true" : undefined}
+    >
+      <Icon
+        size={11}
+        strokeWidth={2.25}
+        className={cn("shrink-0", pastCap ? "text-warning" : "text-ui-subtle")}
+      />
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
+export function CompactRoundBadge({
+  reviewRound,
+  maxRounds,
+}: {
+  reviewRound?: number | null;
+  maxRounds?: number;
+}) {
+  const round = normalizeReviewRound(reviewRound);
+  if (round <= 1) return null;
+
+  const threshold = maxRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+  const pastCap = round > threshold;
+  const title = pastCap
+    ? `Review round ${round} (convergence threshold reached; limit ${threshold})`
+    : `Review round ${round}`;
+
+  return (
+    <span
+      className={cn(
+        "ui-font-mono inline-flex h-[18px] shrink-0 items-center rounded border px-1 text-[10px] font-medium leading-none tabular-nums",
+        pastCap
+          ? "border-warning-border bg-warning-bg text-warning"
+          : "border-ui-line bg-ui-fill text-ui-default dark:text-ui-subtle",
+      )}
+      title={title}
+      data-convergence-warning={pastCap ? "true" : undefined}
+    >
+      R{round}
     </span>
   );
 }
