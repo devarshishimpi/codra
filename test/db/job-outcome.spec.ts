@@ -137,8 +137,60 @@ dbDescribe("job outcome and revert detection", () => {
     expect(afterFirst?.revertedByPrNumber).toBe(44);
     expect(afterFirst?.revertedAt).toEqual(expect.any(String));
 
-    await markJobReverted(env, job.id, 44);
+    await markJobReverted(env, job.id, 45);
     const afterSecond = await getJobDetail(env, job.id);
+    expect(afterSecond?.revertedByPrNumber).toBe(44);
     expect(afterSecond?.revertedAt).toBe(afterFirst?.revertedAt);
+  });
+
+  it("isolates lookups across repositories and supports repositoryId filtering", async () => {
+    const repoA = uniqueName("outcome-repo-a");
+    const repoB = uniqueName("outcome-repo-b");
+    const sharedSha = sha("ab");
+    const sharedTitle = "Shared PR title";
+
+    const jobA = await createAndMaybeCompleteJob({
+      repo: repoA,
+      prNumber: 1,
+      prTitle: sharedTitle,
+      commitSha: sharedSha,
+      done: true,
+    });
+    const jobB = await createAndMaybeCompleteJob({
+      repo: repoB,
+      prNumber: 1,
+      prTitle: sharedTitle,
+      commitSha: sharedSha,
+      done: true,
+    });
+
+    const [{ repository_id: repoAId }] = await queryRows<{
+      repository_id: number;
+    }>(env, "SELECT repository_id FROM jobs WHERE id = $1", [jobA.id]);
+
+    const foundByOwnerRepo = await findLatestDoneJobByCommitOrPrTitle(env, {
+      owner: "test-owner",
+      repo: repoB,
+      commitSha: sharedSha,
+      prTitle: sharedTitle,
+    });
+    expect(foundByOwnerRepo?.id).toBe(jobB.id);
+
+    const foundByRepoId = await findLatestDoneJobByCommitOrPrTitle(env, {
+      repositoryId: repoAId,
+      owner: "test-owner",
+      repo: repoA,
+      commitSha: sha("cd"),
+      prTitle: sharedTitle,
+    });
+    expect(foundByRepoId?.id).toBe(jobA.id);
+
+    const notFound = await findLatestDoneJobByCommitOrPrTitle(env, {
+      owner: "test-owner",
+      repo: uniqueName("outcome-repo-missing"),
+      commitSha: sharedSha,
+      prTitle: sharedTitle,
+    });
+    expect(notFound).toBeNull();
   });
 });

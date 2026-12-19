@@ -230,28 +230,16 @@ export function createInMemoryRuntime(
       },
       findExistingJobForHead: async () => null,
       findLatestDoneJobByCommitOrPrTitle: async (input) => {
-        const doneJobs = [...recorded.jobs.values()]
-          .filter(
-            (j) =>
-              j.status === "done" &&
-              j.owner === input.owner &&
-              j.repo === input.repo,
-          )
+        const done = [...recorded.jobs.values()]
+          .filter((j) => j.status === "done" && j.owner === input.owner && j.repo === input.repo)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-        const commitSha = input.commitSha?.trim().toLowerCase();
-        if (commitSha) {
-          const byCommit = doneJobs.find(
-            (j) => j.commitSha.toLowerCase() === commitSha,
-          );
-          if (byCommit) return byCommit;
+        const sha = input.commitSha?.trim().toLowerCase();
+        if (sha && (sha.length === 40 || sha.length === 64) && /^[0-9a-f]+$/.test(sha)) {
+          const match = done.find((j) => j.commitSha.toLowerCase() === sha);
+          if (match) return match;
         }
-
-        if (input.prTitle && input.prTitle.trim().length > 0) {
-          return doneJobs.find((j) => j.prTitle === input.prTitle) ?? null;
-        }
-
-        return null;
+        const prTitle = input.prTitle?.trim();
+        return prTitle ? (done.find((j) => j.prTitle === prTitle) ?? null) : null;
       },
       updateJobCheckRun: async (jobId, checkRunId) => { patch(jobId, { checkRunId }); },
       markJobCheckRunCompleted: async () => { record("markJobCheckRunCompleted"); },
@@ -260,7 +248,7 @@ export function createInMemoryRuntime(
         const existing = recorded.jobs.get(jobId);
         patch(jobId, {
           outcome: "reverted",
-          revertedByPrNumber,
+          revertedByPrNumber: existing?.revertedByPrNumber ?? revertedByPrNumber,
           revertedAt: existing?.revertedAt ?? new Date(now.value).toISOString(),
         });
       },

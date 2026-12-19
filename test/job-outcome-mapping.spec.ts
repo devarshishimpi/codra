@@ -181,7 +181,61 @@ describe("findLatestDoneJobByCommitOrPrTitle & markJobReverted (mocked DbClient)
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("issues idempotent markJobReverted SQL update", async () => {
+  it("skips commit_sha for odd-length, non-hex, and short SHAs and trims prTitle", async () => {
+    const row = makeJobRow({ pr_title: "Squashed PR" });
+    for (const invalidSha of ["abc", "g".repeat(40), "deadbeef"]) {
+      const query = vi.fn().mockResolvedValueOnce([row]);
+      const client: DbClient = {
+        query,
+        transaction: async (fn) => fn(client),
+      };
+
+      const result = await runWithDb(
+        dummyEnv,
+        () =>
+          findLatestDoneJobByCommitOrPrTitle(dummyEnv, {
+            owner: "acme",
+            repo: "widgets",
+            commitSha: invalidSha,
+            prTitle: "  Squashed PR  ",
+          }),
+        client,
+      );
+
+      expect(result?.id).toBe(JOB_ID);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][0]).toContain("j.pr_title = $3");
+      expect(query.mock.calls[0][1]).toEqual(["acme", "widgets", "Squashed PR"]);
+    }
+  });
+
+  it("accepts 64-char SHA-256 commitSha values for commit_sha lookup", async () => {
+    const sha256 = "c".repeat(64);
+    const row = makeJobRow({ commit_sha: sha256 });
+    const query = vi.fn().mockResolvedValueOnce([row]);
+    const client: DbClient = {
+      query,
+      transaction: async (fn) => fn(client),
+    };
+
+    const result = await runWithDb(
+      dummyEnv,
+      () =>
+        findLatestDoneJobByCommitOrPrTitle(dummyEnv, {
+          owner: "acme",
+          repo: "widgets",
+          commitSha: sha256,
+        }),
+      client,
+    );
+
+    expect(result?.id).toBe(JOB_ID);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toContain("j.commit_sha = $3");
+    expect(query.mock.calls[0][1]).toEqual(["acme", "widgets", hexToBytes(sha256)]);
+  });
+
+  it("issues first-write-wins markJobReverted SQL update", async () => {
     const query = vi.fn().mockResolvedValueOnce([]);
     const client: DbClient = {
       query,
@@ -193,15 +247,15 @@ describe("findLatestDoneJobByCommitOrPrTitle & markJobReverted (mocked DbClient)
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain("outcome = 'reverted'");
-    expect(sql).toContain("reverted_by_pr_number = $2");
+    expect(sql).toContain("reverted_by_pr_number = COALESCE(reverted_by_pr_number, $2)");
     expect(sql).toContain("reverted_at = COALESCE(reverted_at, now())");
     expect(params).toEqual([JOB_ID, 88]);
   });
 });
 
 describe("in-memory JobStore revert methods", () => {
-  it("finds done jobs by commit or PR title and marks them reverted", async () => {
-    const { runtime, recorded } = createInMemoryRuntime({
+  it("finds done jobs by commit or PR title and marks them reverted idempotently", async () => {
+    const { runtime, recorded, now } = createInMemoryRuntime({
       job: {
         id: JOB_ID,
         status: "done",
@@ -220,15 +274,21 @@ describe("in-memory JobStore revert methods", () => {
     const byTitle = await runtime.jobs.findLatestDoneJobByCommitOrPrTitle({
       owner: "acme",
       repo: "widgets",
-      commitSha: "0".repeat(40),
-      prTitle: "Ship feature",
+      commitSha: "deadbeef",
+      prTitle: "  Ship feature  ",
     });
     expect(byTitle?.id).toBe(JOB_ID);
 
     await runtime.jobs.markJobReverted(JOB_ID, 101);
-    const updated = recorded.jobs.get(JOB_ID);
-    expect(updated?.outcome).toBe("reverted");
-    expect(updated?.revertedByPrNumber).toBe(101);
-    expect(updated?.revertedAt).toEqual(expect.any(String));
+    const first = recorded.jobs.get(JOB_ID);
+    expect(first?.outcome).toBe("reverted");
+    expect(first?.revertedByPrNumber).toBe(101);
+    expect(first?.revertedAt).toEqual(expect.any(String));
+
+    now.value += 60_000;
+    await runtime.jobs.markJobReverted(JOB_ID, 202);
+    const second = recorded.jobs.get(JOB_ID);
+    expect(second?.revertedByPrNumber).toBe(101);
+    expect(second?.revertedAt).toBe(first?.revertedAt);
   });
 });

@@ -386,12 +386,17 @@ export async function findLatestDoneJobByCommitOrPrTitle(
   };
 
   const commitSha = input.commitSha?.trim();
-  if (commitSha && commitSha.length % 2 === 0 && /^[0-9a-f]+$/i.test(commitSha)) {
+  if (
+    commitSha &&
+    (commitSha.length === 40 || commitSha.length === 64) &&
+    /^[0-9a-f]+$/i.test(commitSha)
+  ) {
     const match = await findDoneBy("commit_sha", hexToBytes(commitSha));
     if (match) return match;
   }
 
-  return input.prTitle?.trim() ? findDoneBy("pr_title", input.prTitle) : null;
+  const prTitle = input.prTitle?.trim();
+  return prTitle ? findDoneBy("pr_title", prTitle) : null;
 }
 
 export async function markJobReverted(
@@ -404,7 +409,7 @@ export async function markJobReverted(
     `
       UPDATE jobs
       SET outcome = 'reverted',
-          reverted_by_pr_number = $2,
+          reverted_by_pr_number = COALESCE(reverted_by_pr_number, $2),
           reverted_at = COALESCE(reverted_at, now())
       WHERE id = $1
     `,
