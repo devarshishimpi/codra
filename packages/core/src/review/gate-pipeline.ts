@@ -12,6 +12,11 @@ import { loadSuppressedFingerprints } from "./telemetry";
 import { reviewBreadth } from "../prompts/file-review";
 import { getLanguageForFile } from "../prompts/languages";
 import { compositeRank } from "./model-gates";
+import {
+  evaluateConvergencePolicy,
+  tightenSeverity,
+  type ReviewSeverity,
+} from "./convergence";
 
 export async function applyFindingGates(params: {
   env: Pick<ReviewRuntime, "fileReviews">;
@@ -29,6 +34,7 @@ export async function applyFindingGates(params: {
       absenceRefuted?: number;
     } | null;
   }>;
+  minSeverity?: ReviewSeverity;
 }) {
   const {
     env,
@@ -39,6 +45,7 @@ export async function applyFindingGates(params: {
     effectiveMaxComments,
     reviewedComments,
     reviews,
+    minSeverity,
   } = params;
 
   const severityRanks: Record<string, number> = {
@@ -48,7 +55,9 @@ export async function applyFindingGates(params: {
     P3: 3,
     nit: 4,
   };
-  const minRank = severityRanks[config.review.min_severity] ?? 4;
+  const convergence = evaluateConvergencePolicy(job, config);
+  const effectiveMinSeverity = minSeverity ?? convergence.effectiveMinSeverity;
+  const minRank = severityRanks[effectiveMinSeverity] ?? 4;
   const minConfidence = config.review.min_confidence ?? 0;
 
   // Precision varies 5.8x by language in the measured corpus, and until now every gate was global.
@@ -68,9 +77,14 @@ export async function applyFindingGates(params: {
       ? gatesByLanguage.get(language.toLowerCase())
       : undefined;
     if (!override) return { minRank, minConfidence };
+    const overrideMinSeverity = override.min_severity
+      ? convergence.action === "restrict"
+        ? tightenSeverity(override.min_severity)
+        : override.min_severity
+      : undefined;
     return {
-      minRank: override.min_severity
-        ? (severityRanks[override.min_severity] ?? 4)
+      minRank: overrideMinSeverity
+        ? (severityRanks[overrideMinSeverity] ?? 4)
         : minRank,
       minConfidence: override.min_confidence ?? minConfidence,
     };
@@ -229,5 +243,6 @@ export async function applyFindingGates(params: {
     droppedByFilters,
     withheldByParser,
     byClaimType,
+    convergence,
   };
 }

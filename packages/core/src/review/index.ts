@@ -39,6 +39,17 @@ export {
 
 export { extractReviewRequest, type ReviewRequest } from "./request";
 
+export {
+  applyConvergenceSummaryNote,
+  evaluateConvergencePolicy,
+  formatConvergenceNote,
+  formatConvergenceStopSummary,
+  isRoundCapExceeded,
+  tightenSeverity,
+  type ConvergencePolicyDecision,
+  type ReviewSeverity,
+} from "./convergence";
+
 // workflows/review.ts floors its inter-phase sleep here; the eslint barrel guard stops it
 export {
   FRESH_INVOCATION_YIELD_SECONDS,
