@@ -12,8 +12,12 @@ import {
 } from "lucide-react";
 import type { ButtonProps } from "@codraoss/ui";
 import { UpdatesEmailPrompt } from "@client/components/shared/updates-email-prompt";
-import { AuthorChip, VerdictPill } from "./job-chips";
-import { formatAbsoluteDate, formatRelativeDate } from "./job-chip-utils";
+import { AuthorChip, ReviewRoundBadge, VerdictPill } from "./job-chips";
+import {
+  formatAbsoluteDate,
+  formatRelativeDate,
+  getMaxReviewRounds,
+} from "./job-chip-utils";
 import type { JobDetail } from "@codraoss/schema";
 
 // Lucide's CircleStop strokes the inner square too, which reads as a blob at 14px; filling it
@@ -206,6 +210,10 @@ export function JobHeader({
               />
             </a>
             {job.verdict && <VerdictPill verdict={job.verdict} />}
+            <ReviewRoundBadge
+              reviewRound={job.reviewRound}
+              maxRounds={getMaxReviewRounds(job.configSnapshot)}
+            />
           </h1>
 
           {/* Coordinates, in one readable line rather than a row of chips. */}

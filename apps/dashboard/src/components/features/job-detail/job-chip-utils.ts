@@ -3,6 +3,7 @@
  * strings, kept out of the component module so Fast Refresh can preserve chip state.
  */
 import { formatDateTime } from "@client/lib/timezone";
+import type { JobSummary } from "@codraoss/schema";
 
 // Re-exported so the sibling job-detail components get the whole row vocabulary from one place.
 export { formatRelativeDate, statusLabel } from "@client/lib/job-format";
@@ -30,3 +31,29 @@ export const DETAIL_ROW =
 
 export const DETAIL_LABEL =
   "shrink-0 text-xs leading-none text-ui-default dark:text-ui-subtle";
+
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+
+/**
+ * Reads `max_review_rounds` from a job's config snapshot when present.
+ */
+export function getMaxReviewRounds(
+  configSnapshot: JobSummary["configSnapshot"],
+): number | undefined {
+  const review = configSnapshot?.review as
+    | { max_review_rounds?: unknown }
+    | undefined;
+  const value = review?.max_review_rounds;
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  return undefined;
+}
+
+export function normalizeReviewRound(reviewRound: number | null | undefined): number {
+  return typeof reviewRound === "number" &&
+    Number.isInteger(reviewRound) &&
+    reviewRound >= 1
+    ? reviewRound
+    : 1;
+}

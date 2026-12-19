@@ -7,6 +7,7 @@ import {
   EmptyValue,
   JobStatusLine,
   MetaChip,
+  ReviewRoundBadge,
   StatusDot,
   VerdictPill,
 } from "./job-chips";
@@ -15,6 +16,7 @@ import {
   DETAIL_ROW,
   formatAbsoluteDate,
   formatRelativeDate,
+  getMaxReviewRounds,
 } from "./job-chip-utils";
 
 interface JobMetaCardsProps {
@@ -139,6 +141,13 @@ export function JobMetaCards({ job }: JobMetaCardsProps) {
             <MetaChip icon={TriggerIcon}>
               <span className="capitalize">{job.trigger}</span>
             </MetaChip>
+          </DetailRow>
+
+          <DetailRow label="Review round">
+            <ReviewRoundBadge
+              reviewRound={job.reviewRound}
+              maxRounds={getMaxReviewRounds(job.configSnapshot)}
+            />
           </DetailRow>
 
           <DetailRow label="Tokens">
