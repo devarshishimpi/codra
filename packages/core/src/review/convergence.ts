@@ -85,6 +85,9 @@ export function evaluateConvergencePolicy(
 /** Summary used for both the completed job record and neutral GitHub check run when paused. */
 export function formatConvergenceStopSummary(config: RepoConfig): string {
   const maxReviewRounds = config.review.max_review_rounds ?? 3;
+  if (config.review.mention_trigger === false) {
+    return `Auto-review paused after round ${maxReviewRounds}. Mention triggers are disabled; request a manual review from the dashboard.`;
+  }
   const mention = config.review.mention_trigger || DEFAULT_MENTION_TRIGGER;
   return `Auto-review paused after round ${maxReviewRounds}. Mention ${mention} to request a manual review.`;
 }

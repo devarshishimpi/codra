@@ -243,5 +243,6 @@ export async function applyFindingGates(params: {
     droppedByFilters,
     withheldByParser,
     byClaimType,
+    convergence,
   };
 }

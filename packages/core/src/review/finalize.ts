@@ -20,7 +20,7 @@ import {
 import { FRESH_INVOCATION_YIELD_SECONDS } from "../constants";
 import { sendReviewTelemetry } from "./telemetry";
 import { applyFindingGates } from "./gate-pipeline";
-import { applyConvergenceSummaryNote, evaluateConvergencePolicy } from "./convergence";
+import { applyConvergenceSummaryNote } from "./convergence";
 
 /**
  * Why a completed review is less than the whole pull request, for the job record the dashboard reads.
@@ -158,8 +158,6 @@ export async function runFinalizePhase(
     (file) => file.verdict === "failed",
   ).length;
 
-  const convergence = evaluateConvergencePolicy(job, config);
-
   await env.jobs.updateJobStep(job.id, "Verifying Findings", {
     status: "running",
   });
@@ -168,10 +166,9 @@ export async function runFinalizePhase(
     finalComments, dispositions, verifyReasons, verificationSkipped,
     suppressedComments, droppedBySuppression, beforeVerifyList,
     droppedByVerification, droppedByCap, omittedCount,
-    droppedByFilters, withheldByParser, byClaimType,
+    droppedByFilters, withheldByParser, byClaimType, convergence,
   } = await applyFindingGates({
     env, job, config, files, model, effectiveMaxComments, reviewedComments, reviews,
-    minSeverity: convergence.effectiveMinSeverity,
   });
 
   logger.info("Finding pipeline outcome", {

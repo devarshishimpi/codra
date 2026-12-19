@@ -40,6 +40,7 @@ export {
 export { extractReviewRequest, type ReviewRequest } from "./request";
 
 export {
+  applyConvergenceSummaryNote,
   evaluateConvergencePolicy,
   formatConvergenceNote,
   formatConvergenceStopSummary,

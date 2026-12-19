@@ -224,8 +224,21 @@ describe("evaluateConvergencePolicy", () => {
       "Auto-review paused after round 4. Mention @custom-bot to request a manual review.",
     );
     expect(formatConvergenceStopSummary(makeConfig({ max_review_rounds: 2, mention_trigger: false }))).toBe(
-      "Auto-review paused after round 2. Mention @codra-app to request a manual review.",
+      "Auto-review paused after round 2. Mention triggers are disabled; request a manual review from the dashboard.",
     );
+  });
+
+  it("applies schema defaults when legacy configSnapshot lacks convergence fields", () => {
+    const legacyParsed = repoConfigSchema.parse({ review: { min_severity: "P2" } });
+    expect(legacyParsed.review.max_review_rounds).toBe(3);
+    expect(legacyParsed.review.convergence_action).toBe("restrict");
+
+    const unparsedLegacy = { ...defaultRepoConfig, review: { ...defaultRepoConfig.review } } as Record<string, any>;
+    delete unparsedLegacy.review.max_review_rounds;
+    delete unparsedLegacy.review.convergence_action;
+    expect(evaluateConvergencePolicy({ trigger: "auto", reviewRound: 4 }, unparsedLegacy as RepoConfig)).toMatchObject({
+      exceeded: true, action: "restrict", effectiveMinSeverity: "P1", maxReviewRounds: 3,
+    });
   });
 });
 
@@ -339,6 +352,52 @@ describe("convergence policy in review lifecycle", () => {
       summary: expectedSummary,
     });
     expect(ctx.recorded.calls).toContain("markJobCheckRunCompleted");
+  });
+
+  it("restrict mode keeps P0 at max tier and filters P1 findings", async () => {
+    const config = makeConfig({ max_review_rounds: 2, convergence_action: "restrict", min_severity: "P0" });
+    const comments: Record<string, ParsedReviewComment[]> = {
+      "src/retry.ts": [
+        { ...sampleComments["src/retry.ts"][0], severity: "P0", title: "P0 crash", fingerprint: "fp-p0" },
+        sampleComments["src/retry.ts"][0],
+      ],
+    };
+    const ctx = createRuntimeWithFindings({ config, trigger: "auto", reviewRound: 3, commentsByPath: comments });
+    await drive(ctx.runtime, ctx.jobId);
+
+    expect(ctx.recorded.postedReviews[0].comments.map((c) => c.body)).toEqual([expect.stringContaining("P0 crash")]);
+    expect(ctx.recorded.postedReviews[0].body).toContain(formatConvergenceNote(3, 2));
+  });
+
+  it("restrict mode appends note and uses comment verdict when tightened severity filters out all findings", async () => {
+    const config = makeConfig({ max_review_rounds: 2, convergence_action: "restrict", min_severity: "P2" });
+    const onlyP2 = { "src/retry.ts": [sampleComments["src/retry.ts"][1]] };
+    const ctx = createRuntimeWithFindings({ config, trigger: "auto", reviewRound: 3, commentsByPath: onlyP2 });
+    await drive(ctx.runtime, ctx.jobId);
+
+    expect(ctx.recorded.jobs.get(ctx.jobId)!.verdict).toBe("comment");
+    expect(ctx.recorded.postedReviews[0].comments).toEqual([]);
+    expect(ctx.recorded.postedReviews[0].body).toContain(formatConvergenceNote(3, 2));
+  });
+
+  it("stop mode completes cleanly even when updateCheckRun fails", async () => {
+    const config = makeConfig({ max_review_rounds: 2, convergence_action: "stop" });
+    const ctx = createRuntimeWithFindings({ config, trigger: "auto", reviewRound: 3, commentsByPath: sampleComments });
+    const baseCreateGitHub = ctx.runtime.createGitHub;
+    ctx.runtime.createGitHub = (id, tracker) => ({
+      ...baseCreateGitHub(id, tracker),
+      updateCheckRun: async () => {
+        throw new Error("GitHub API rate limit");
+      },
+    });
+
+    const results = await drive(ctx.runtime, ctx.jobId);
+    expect(results).toEqual([{ action: "ack" }]);
+    expect(ctx.recorded.jobs.get(ctx.jobId)!.status).toBe("done");
+    expect(ctx.recorded.calls).not.toContain("markJobCheckRunCompleted");
+    expect(ctx.completedJobs[0].summaryMarkdown).toBe(
+      "Auto-review paused after round 2. Mention @codra-app to request a manual review.",
+    );
   });
 
   it.each(["mention", "retry"] as const)(

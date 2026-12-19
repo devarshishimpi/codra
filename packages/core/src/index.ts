@@ -25,6 +25,7 @@ export {
   verifyFindings,
   type VerifyDrop,
   type VerifyOutcome,
+  applyConvergenceSummaryNote,
   evaluateConvergencePolicy,
   formatConvergenceNote,
   formatConvergenceStopSummary,
