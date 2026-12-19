@@ -7,6 +7,7 @@ import {
   mapRecurringFindingRow,
   resolveRecurringFindingsOptions,
 } from "@codraoss/db/recurring-findings";
+import { makeRecurringFindingsStore } from "@codraoss/db/repositories";
 import { recurringFindingSchema } from "@codraoss/schema";
 
 const dummyEnv: DbEnv = {
@@ -40,6 +41,33 @@ describe("recurringFindingSchema", () => {
 
     expect(parsed.clusterKey).toBe("missing_await:missing await on fetch");
     expect(parsed.falsePositiveRate).toBeNull();
+  });
+
+  it("rejects negative counts and out-of-range falsePositiveRate", () => {
+    const base = {
+      clusterKey: "missing_await:missing await",
+      claimType: "missing_await",
+      normalizedTitle: "missing await",
+      exampleTitles: ["Missing await"],
+      examplePaths: ["src/a.ts"],
+      occurrenceCount: 3,
+      distinctPrCount: 2,
+      markedRightCount: 0,
+      markedWrongCount: 0,
+      falsePositiveRate: 0.5,
+      firstSeenAt: "2026-12-01T00:00:00.000Z",
+      lastSeenAt: "2026-12-10T00:00:00.000Z",
+    };
+
+    expect(() =>
+      recurringFindingSchema.parse({ ...base, occurrenceCount: -1 }),
+    ).toThrow();
+    expect(() =>
+      recurringFindingSchema.parse({ ...base, falsePositiveRate: 1.1 }),
+    ).toThrow();
+    expect(() =>
+      recurringFindingSchema.parse({ ...base, falsePositiveRate: -0.01 }),
+    ).toThrow();
   });
 });
 
@@ -137,6 +165,24 @@ describe("mapRecurringFindingRow", () => {
       "sql_injection:string interpolation in sql",
     );
   });
+
+  it("defaults null example_titles and example_paths to empty arrays", () => {
+    const mapped = mapRecurringFindingRow({
+      claim_type: "other",
+      normalized_title: "some finding",
+      example_titles: null,
+      example_paths: null,
+      occurrence_count: 3,
+      distinct_pr_count: 2,
+      marked_right_count: 0,
+      marked_wrong_count: 0,
+      first_seen_at: "2026-12-01T00:00:00.000Z",
+      last_seen_at: "2026-12-05T00:00:00.000Z",
+    });
+
+    expect(mapped.exampleTitles).toEqual([]);
+    expect(mapped.examplePaths).toEqual([]);
+  });
 });
 
 describe("getRecurringFindings unit behavior", () => {
@@ -193,9 +239,9 @@ describe("getRecurringFindings unit behavior", () => {
     const findings = await runWithDb(
       dummyEnv,
       () =>
-        getRecurringFindings(dummyEnv, {
-          owner: "acme",
-          repo: "web",
+        makeRecurringFindingsStore(dummyEnv).getRecurringFindings({
+          owner: "  acme  ",
+          repo: " web ",
           days: 999,
           minOccurrences: 0,
           minPrs: 2,
@@ -210,8 +256,18 @@ describe("getRecurringFindings unit behavior", () => {
     expect(capturedSql).toContain(
       "TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g'))",
     );
-    expect(capturedSql).toContain("COUNT(DISTINCT rc.id)");
-    expect(capturedSql).toContain("COUNT(DISTINCT j.pr_number)");
+    expect(capturedSql).toContain("WHERE normalized_title <> ''");
+    expect(capturedSql).toContain("SELECT DISTINCT ON (fc.id)");
+    expect(capturedSql).toContain(
+      "cf.created_at >= now() - ($3::int * interval '1 day')",
+    );
+    expect(capturedSql).toContain(
+      "(cf.pr_number IS NULL OR cf.pr_number = fc.pr_number)",
+    );
+    expect(capturedSql).toContain("fc.fingerprint <> ''");
+    expect(capturedSql).toContain("fc.fingerprint_v2 <> ''");
+    expect(capturedSql).toContain("COUNT(DISTINCT fc.pr_number)");
+    expect(normalizeFindingTitle("---!!! 🚀")).toBe("");
 
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({

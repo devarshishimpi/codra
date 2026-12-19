@@ -122,58 +122,100 @@ export async function getRecurringFindings(
   env: DbEnv,
   input: GetRecurringFindingsInput,
 ): Promise<RecurringFinding[]> {
-  if (!input.owner.trim() || !input.repo.trim()) {
+  const owner = input.owner.trim();
+  const repo = input.repo.trim();
+  if (!owner || !repo) {
     return [];
   }
 
   const { days, minOccurrences, minPrs, limit } =
     resolveRecurringFindingsOptions(input);
 
-  // Distinct rc.id / cf.id counts prevent feedback join rows from inflating occurrence counts.
+  // Deduplicate feedback per posted comment (preferring explicit dashboard labels over webhook deletions).
   const rows = await queryRows<RecurringFindingRow>(
     env,
     `
+      WITH posted_comments AS (
+        SELECT
+          rc.id,
+          r.id AS repository_id,
+          j.pr_number,
+          rc.title,
+          rc.path,
+          rc.fingerprint,
+          rc.fingerprint_v2,
+          COALESCE(rc.claim_type, 'unlabelled') AS claim_type,
+          TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g')) AS normalized_title,
+          fr.created_at
+        FROM review_comments rc
+        JOIN file_reviews fr ON fr.id = rc.file_review_id
+        JOIN jobs j ON j.id = fr.job_id
+        JOIN repositories r ON r.id = j.repository_id
+        WHERE r.owner = $1
+          AND r.repo = $2
+          AND rc.posted = TRUE
+          AND fr.created_at >= now() - ($3::int * interval '1 day')
+      ),
+      filtered_comments AS (
+        SELECT *
+        FROM posted_comments
+        WHERE normalized_title <> ''
+      ),
+      comment_feedback_latest AS (
+        SELECT DISTINCT ON (fc.id)
+          fc.id AS comment_id,
+          cf.outcome
+        FROM filtered_comments fc
+        JOIN comment_feedback cf
+          ON cf.repository_id = fc.repository_id
+         AND cf.created_at >= now() - ($3::int * interval '1 day')
+         AND (cf.pr_number IS NULL OR cf.pr_number = fc.pr_number)
+         AND cf.outcome IN ('marked_right', 'marked_wrong', 'deleted')
+         AND (
+           (fc.fingerprint IS NOT NULL AND fc.fingerprint <> '' AND cf.fingerprint = fc.fingerprint)
+           OR (fc.fingerprint_v2 IS NOT NULL AND fc.fingerprint_v2 <> '' AND cf.fingerprint_v2 = fc.fingerprint_v2)
+         )
+        ORDER BY
+          fc.id,
+          CASE WHEN cf.source = 'dashboard' THEN 0 ELSE 1 END ASC,
+          cf.created_at DESC,
+          cf.id DESC
+      )
       SELECT
-        COALESCE(rc.claim_type, 'unlabelled') AS claim_type,
-        TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g')) AS normalized_title,
-        (ARRAY_AGG(DISTINCT rc.title ORDER BY rc.title))[1:3] AS example_titles,
-        (ARRAY_AGG(DISTINCT rc.path ORDER BY rc.path))[1:5] AS example_paths,
-        COUNT(DISTINCT rc.id)::int AS occurrence_count,
-        COUNT(DISTINCT j.pr_number)::int AS distinct_pr_count,
-        COUNT(DISTINCT cf.id) FILTER (WHERE cf.outcome = 'marked_right')::int AS marked_right_count,
-        COUNT(DISTINCT cf.id) FILTER (WHERE cf.outcome IN ('marked_wrong', 'deleted'))::int AS marked_wrong_count,
-        MIN(fr.created_at) AS first_seen_at,
-        MAX(fr.created_at) AS last_seen_at
-      FROM review_comments rc
-      JOIN file_reviews fr ON fr.id = rc.file_review_id
-      JOIN jobs j ON j.id = fr.job_id
-      JOIN repositories r ON r.id = j.repository_id
-      LEFT JOIN comment_feedback cf
-        ON cf.repository_id = r.id
-       AND cf.outcome IN ('marked_right', 'marked_wrong', 'deleted')
-       AND (
-         (rc.fingerprint IS NOT NULL AND cf.fingerprint = rc.fingerprint)
-         OR (rc.fingerprint_v2 IS NOT NULL AND cf.fingerprint_v2 = rc.fingerprint_v2)
-       )
-      WHERE r.owner = $1
-        AND r.repo = $2
-        AND rc.posted = TRUE
-        AND fr.created_at >= now() - ($3::int * interval '1 day')
+        fc.claim_type,
+        fc.normalized_title,
+        (ARRAY_AGG(DISTINCT fc.title ORDER BY fc.title))[1:3] AS example_titles,
+        (ARRAY_AGG(DISTINCT fc.path ORDER BY fc.path))[1:5] AS example_paths,
+        COUNT(*)::int AS occurrence_count,
+        COUNT(DISTINCT fc.pr_number)::int AS distinct_pr_count,
+        COUNT(*) FILTER (WHERE cfl.outcome = 'marked_right')::int AS marked_right_count,
+        COUNT(*) FILTER (WHERE cfl.outcome IN ('marked_wrong', 'deleted'))::int AS marked_wrong_count,
+        MIN(fc.created_at) AS first_seen_at,
+        MAX(fc.created_at) AS last_seen_at
+      FROM filtered_comments fc
+      LEFT JOIN comment_feedback_latest cfl ON cfl.comment_id = fc.id
       GROUP BY
-        COALESCE(rc.claim_type, 'unlabelled'),
-        TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g'))
-      HAVING COUNT(DISTINCT rc.id) >= $4::int
-         AND COUNT(DISTINCT j.pr_number) >= $5::int
+        fc.claim_type,
+        fc.normalized_title
+      HAVING COUNT(*) >= $4::int
+         AND COUNT(DISTINCT fc.pr_number) >= $5::int
       ORDER BY
         occurrence_count DESC,
         distinct_pr_count DESC,
         last_seen_at DESC,
-        claim_type ASC,
-        normalized_title ASC
+        fc.claim_type ASC,
+        fc.normalized_title ASC
       LIMIT $6::int
     `,
-    [input.owner, input.repo, days, minOccurrences, minPrs, limit],
+    [owner, repo, days, minOccurrences, minPrs, limit],
   );
 
   return rows.map(mapRecurringFindingRow);
+}
+
+export function makeRecurringFindingsStore(env: DbEnv) {
+  return {
+    getRecurringFindings: (input: GetRecurringFindingsInput) =>
+      getRecurringFindings(env, input),
+  };
 }

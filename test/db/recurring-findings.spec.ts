@@ -187,7 +187,33 @@ dbDescribe("getRecurringFindings", () => {
         githubCommentId: 1002,
         outcome: "deleted",
       },
+      {
+        repositoryId: s1.repositoryId,
+        prNumber: 3,
+        fingerprint: "fp-4",
+        anchorHash: null,
+        githubCommentId: 1004,
+        outcome: "deleted",
+      },
+      {
+        repositoryId: s1.repositoryId,
+        prNumber: 2,
+        fingerprint: "fp-3",
+        anchorHash: null,
+        githubCommentId: 1003,
+        outcome: "marked_right",
+      },
     ]);
+
+    await queryRows(
+      env,
+      `
+        UPDATE comment_feedback
+        SET created_at = now() - interval '45 days'
+        WHERE repository_id = $1 AND github_comment_id = 1003
+      `,
+      [s1.repositoryId],
+    );
 
     await upsertDashboardFeedback(env, {
       repositoryId: s1.repositoryId,
@@ -344,5 +370,27 @@ dbDescribe("getRecurringFindings", () => {
     });
     expect(limited).toHaveLength(1);
     expect(limited[0].claimType).toBe("sql_injection");
+  });
+
+  it("excludes punctuation-only titles that normalize to an empty string", async () => {
+    const repo = uniqueName("recurring-empty-title");
+
+    for (let i = 1; i <= 3; i += 1) {
+      await seedComment({
+        repo,
+        prNumber: i,
+        commitSeed: `punct-${i}`,
+        path: `src/punct-${i}.ts`,
+        title: "---!!!",
+        claimType: "other",
+        fingerprint: `punct-fp-${i}`,
+      });
+    }
+
+    const findings = await getRecurringFindings(env, {
+      owner: "test-owner",
+      repo,
+    });
+    expect(findings).toEqual([]);
   });
 });
