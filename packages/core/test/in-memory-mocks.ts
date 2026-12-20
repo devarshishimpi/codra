@@ -340,15 +340,17 @@ export function createInMemoryThreadStore(
     if (!me) return [];
     const seen = new Set<string>();
     const results: PostedThread[] = [];
-    for (const [otherJobId, otherJob] of jobs.entries()) {
-      if (
-        otherJobId === jobId ||
-        otherJob.owner !== me.owner ||
-        otherJob.repo !== me.repo ||
-        otherJob.prNumber !== me.prNumber
-      ) {
-        continue;
-      }
+    const matchingJobs = [...jobs.entries()]
+      .filter(
+        ([otherJobId, otherJob]) =>
+          otherJobId !== jobId &&
+          otherJob.owner === me.owner &&
+          otherJob.repo === me.repo &&
+          otherJob.prNumber === me.prNumber,
+      )
+      .sort((a, b) => b[1].createdAt.localeCompare(a[1].createdAt));
+
+    for (const [otherJobId] of matchingJobs) {
       const byPath = byJob.get(otherJobId);
       if (!byPath) continue;
       for (const entries of byPath.values()) {
@@ -369,7 +371,9 @@ export function createInMemoryThreadStore(
         }
       }
     }
-    return results;
+    return results.sort((a, b) =>
+      a.github_thread_node_id.localeCompare(b.github_thread_node_id),
+    );
   };
 
   return {

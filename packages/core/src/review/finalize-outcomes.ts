@@ -25,6 +25,19 @@ export async function recordPostedReviewOutcomes(params: {
         const fingerprint = finalComments[index]?.fingerprint;
         const threadNodeId = review.threadNodeIds[index];
         if (fingerprint && threadNodeId) {
+          const existing = byFingerprint.get(fingerprint);
+          if (existing !== undefined && existing !== threadNodeId) {
+            logger.warn(
+              "Duplicate fingerprint across posted comments; keeping first thread node ID",
+              {
+                jobId,
+                fingerprint,
+                existingThreadNodeId: existing,
+                skippedThreadNodeId: threadNodeId,
+              },
+            );
+            continue;
+          }
           byFingerprint.set(fingerprint, threadNodeId);
         }
       }
@@ -34,6 +47,7 @@ export async function recordPostedReviewOutcomes(params: {
         } catch (error) {
           logger.warn("Could not record GitHub thread node IDs", {
             jobId,
+            threadCount: byFingerprint.size,
             error: error instanceof Error ? error.message : String(error),
           });
         }

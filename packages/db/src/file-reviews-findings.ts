@@ -116,6 +116,7 @@ export async function setCommentThreadNodeIds(
         AND fr.job_id = $1::uuid
         AND rc.fingerprint = t.fingerprint
         AND rc.posted
+        AND rc.github_thread_node_id IS NULL
     `,
     [jobId, fingerprints, threadNodeIds],
   );

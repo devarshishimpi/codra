@@ -7,12 +7,16 @@ import {
   setCommentThreadNodeIds,
 } from "@codraoss/db/file-reviews";
 import { makeFileReviewStore } from "@codraoss/db/repositories";
+import { recordPostedReviewOutcomes } from "../../packages/core/src/review/finalize-outcomes";
 import { createInMemoryRuntime, makeJob } from "../../packages/core/test/in-memory";
 
+const warnLogs: Array<{ msg: string; data?: unknown }> = [];
+
 beforeEach(() => {
+  warnLogs.length = 0;
   setLoggerSink({
     info: () => {},
-    warn: () => {},
+    warn: (msg, data) => warnLogs.push({ msg, data }),
     error: () => {},
     debug: () => {},
   });
@@ -122,6 +126,70 @@ describe("review thread node ID persistence and lookup", () => {
 
     expect(results.at(-1)).toEqual({ action: "ack" });
     expect(recorded.jobs.get(jobId)?.status).toBe("done");
+    expect(warnLogs).toContainEqual(
+      expect.objectContaining({
+        msg: "Could not record GitHub thread node IDs",
+        data: expect.objectContaining({ jobId, threadCount: 1 }),
+      }),
+    );
+  });
+
+  it("warns on duplicate fingerprints in posted comments and keeps the first thread node ID", async () => {
+    const setCommentThreadNodeIds = vi.fn().mockResolvedValue(undefined);
+    const markCommentsPosted = vi.fn().mockResolvedValue(undefined);
+    const markCommentDispositions = vi.fn().mockResolvedValue(undefined);
+
+    await recordPostedReviewOutcomes({
+      env: {
+        fileReviews: {
+          markCommentsPosted,
+          setCommentThreadNodeIds,
+          markCommentDispositions,
+        } as never,
+      },
+      jobId: "job-dup",
+      review: {
+        postedIndices: [0, 1],
+        threadNodeIds: { 0: "PRRT_first", 1: "PRRT_second" },
+      },
+      finalComments: [
+        {
+          path: "src/a.ts",
+          line: 1,
+          severity: "P1",
+          category: "quality",
+          title: "Dup",
+          body: "first",
+          fingerprint: "fp-shared",
+        },
+        {
+          path: "src/b.ts",
+          line: 2,
+          severity: "P1",
+          category: "quality",
+          title: "Dup",
+          body: "second",
+          fingerprint: "fp-shared",
+        },
+      ],
+      dispositions: new Map(),
+      verifyReasons: new Map(),
+    });
+
+    expect(setCommentThreadNodeIds).toHaveBeenCalledWith(
+      "job-dup",
+      new Map([["fp-shared", "PRRT_first"]]),
+    );
+    expect(warnLogs).toContainEqual(
+      expect.objectContaining({
+        msg: expect.stringContaining("Duplicate fingerprint"),
+        data: expect.objectContaining({
+          fingerprint: "fp-shared",
+          existingThreadNodeId: "PRRT_first",
+          skippedThreadNodeId: "PRRT_second",
+        }),
+      }),
+    );
   });
 
   it("wires setCommentThreadNodeIds and getPostedThreadsForPullRequest through DB repository and SQL helpers", async () => {
@@ -166,6 +234,7 @@ describe("review thread node ID persistence and lookup", () => {
         expect(queries).toHaveLength(1);
         expect(queries[0].sql).toContain("SET github_thread_node_id = t.thread_node_id");
         expect(queries[0].sql).toContain("AND rc.posted");
+        expect(queries[0].sql).toContain("AND rc.github_thread_node_id IS NULL");
         expect(queries[0].params).toEqual([
           "job-1",
           ["fp-1"],

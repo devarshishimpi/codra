@@ -267,38 +267,35 @@ export async function runFinalizePhase(
       (step.status === "running" || step.status === "done"),
   );
   await env.jobs.updateJobStep(job.id, "Completing", { status: "running" });
-  const existingReview: {
-    id: number;
-    postedIndices?: number[];
-    threadNodeIds?: Record<number, string>;
-  } | null = finalizeRetriedPastPost
-      ? await github.findBotReviewForCommit(
-          job.owner,
-          job.repo,
-          job.prNumber,
-          pr.head.sha,
-          env.botUsername,
-        )
-      : null;
-  const review =
-    existingReview ??
-    (await github.createReview(job.owner, job.repo, job.prNumber, {
-      commitSha: pr.head.sha,
-      event: formatter.toReviewEvent(verdictSummary.verdict),
-      body: formattedSummary,
-      comments: finalComments.map((comment) => ({
-        path: comment.path,
-        line: comment.line ?? undefined,
-        side: "RIGHT" as const,
-        position: comment.position ?? undefined,
-        body: formatter.formatInlineComment(comment),
-      })),
-    }));
+  const existingReview = finalizeRetriedPastPost
+    ? await github.findBotReviewForCommit(
+        job.owner,
+        job.repo,
+        job.prNumber,
+        pr.head.sha,
+        env.botUsername,
+      )
+    : null;
+  const createdReview = existingReview
+    ? null
+    : await github.createReview(job.owner, job.repo, job.prNumber, {
+        commitSha: pr.head.sha,
+        event: formatter.toReviewEvent(verdictSummary.verdict),
+        body: formattedSummary,
+        comments: finalComments.map((comment) => ({
+          path: comment.path,
+          line: comment.line ?? undefined,
+          side: "RIGHT" as const,
+          position: comment.position ?? undefined,
+          body: formatter.formatInlineComment(comment),
+        })),
+      });
+  const review = existingReview ?? createdReview!;
 
   await recordPostedReviewOutcomes({
     env,
     jobId: job.id,
-    review,
+    review: createdReview ?? {},
     finalComments,
     dispositions,
     verifyReasons,

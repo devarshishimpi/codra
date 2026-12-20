@@ -4,7 +4,9 @@ import {
   GitHubError,
   assertResponseOk,
   type GitHubRequestContext,
+  type GraphQLRequestOptions,
   encodeGitHubContentPath,
+  executeGraphQL,
   repoApiPath,
   withRetry,
 } from "./http";
@@ -174,50 +176,27 @@ export class GitHubClient {
       request: (path, init, accept) => this.request(path, init, accept),
       requestAndCheck: (path, init, accept) =>
         this.requestAndCheck(path, init, accept),
-      graphql: <T>(query: string, variables: Record<string, unknown>) =>
-        this.graphql<T>(query, variables),
+      graphql: <T>(
+        query: string,
+        variables: Record<string, unknown>,
+        options?: GraphQLRequestOptions,
+      ) => this.graphql<T>(query, variables, options),
     };
   }
 
   async graphql<T>(
     query: string,
     variables: Record<string, unknown>,
+    options?: GraphQLRequestOptions,
   ): Promise<T> {
-    return withRetry("graphql", async () => {
-      const token = await this.getInstallationToken();
-
-      if (this.tracker) this.tracker.incrementSubrequests(1);
-      const response = await withTimeout(
-        "GitHub GraphQL",
-        GITHUB_TIMEOUT_MS,
-        (signal) =>
-          fetch("https://api.github.com/graphql", {
-            method: "POST",
-            signal,
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "User-Agent": this.env.BOT_USERNAME ?? "codra-bot",
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({ query, variables }),
-          }),
-      );
-
-      await assertResponseOk(response, "/graphql", "GitHub GraphQL request");
-
-      const payload = (await response.json()) as {
-        data?: T;
-        errors?: Array<{ message: string }>;
-      };
-      if (payload.errors?.length) {
-        throw new GitHubError(
-          422,
-          JSON.stringify(payload.errors),
-          "/graphql",
-          `GitHub GraphQL error: ${payload.errors[0].message}`,
-        );
-      }
-      return payload.data as T;
+    return executeGraphQL<T>({
+      getToken: () => this.getInstallationToken(),
+      userAgent: this.env.BOT_USERNAME ?? "codra-bot",
+      timeoutMs: GITHUB_TIMEOUT_MS,
+      tracker: this.tracker,
+      query,
+      variables,
+      options,
     });
   }
 
