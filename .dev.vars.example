@@ -25,6 +25,10 @@ APP_URL="http://localhost:8787"
 AUTH_CALLBACK_URL="http://localhost:8787/auth/github/callback"
 ENVIRONMENT="development"
 
+# --- Dashboard Access Control ---
+# Required. Comma-separated list of GitHub usernames allowed to access the dashboard.
+DASHBOARD_ALLOWED_USERS="REPLACE_WITH_YOUR_GITHUB_USERNAME"
+
 # --- Telemetry (optional) ---
 # Anonymous aggregate usage stats are sent to https://codra.run/api/telemetry by default.
 # Set TELEMETRY_DISABLED to "true" (or "1") to opt out entirely.
