@@ -12,6 +12,7 @@ import { createReposRouter } from "./routes/api/repos";
 import { createStatsRouter } from "./routes/api/stats";
 import { createModelsRouter } from "./routes/api/models";
 import { createSettingsRouter } from "./routes/api/settings";
+import { createSetupChecksRouter } from "./routes/api/setup-checks";
 import { createHealthRouter } from "./routes/health";
 
 async function serveIndex(c: Context<ApiEnv>) {
@@ -81,6 +82,7 @@ export function createApiRouter(options: ApiRouterOptions = {}) {
   app.route("/api/stats", createStatsRouter());
   app.route("/api/models", createModelsRouter());
   app.route("/api/settings", createSettingsRouter());
+  app.route("/api/setup-checks", createSetupChecksRouter());
 
   app.get("/login", renderIndex);
   app.get("/", renderIndex); // Unauthenticated landing page

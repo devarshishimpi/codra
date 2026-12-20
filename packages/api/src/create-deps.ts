@@ -39,6 +39,7 @@ export interface PlatformDeps {
   checkQuota?: ((input: QuotaCheckInput) => Promise<QuotaResult>) | null;
   authz?: AuthzPort;
   health?: HealthProbesPort;
+  setupChecks?: SetupChecksPort;
 }
 
 import type {
@@ -48,6 +49,7 @@ import type {
   QuotaResult,
   AuthzPort,
   HealthProbesPort,
+  SetupChecksPort,
 } from "./ports";
 import type {
   SessionStore,
@@ -93,6 +95,7 @@ import { verifyGitHubWebhookSignature } from "@codraoss/core/verify";
 
 import { createModelRunnerDeps } from "./model-runner-deps";
 import { createDefaultQuotaChecker } from "./platform/quota";
+import { createSharedSetupChecks } from "./setup-checks";
 
 function toAppBindingsConfig(p: PlatformDeps) {
   return {
@@ -212,5 +215,6 @@ export function createSharedApiDeps(p: PlatformDeps): ApiRouterDeps {
         await p.kv.get("__health_check__");
       },
     },
+    setupChecks: createSharedSetupChecks(p, p.setupChecks),
   };
 }

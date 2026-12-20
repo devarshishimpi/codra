@@ -7,11 +7,19 @@ import type {
 } from "@codraoss/core/ports";
 import type { ReviewJobMessage } from "@codraoss/schema";
 
+export interface NodeQueueWorkerProbe {
+  pingRedis: () => Promise<void>;
+  getActiveWorkersCount: () => Promise<number>;
+  localWorkerExpected: boolean;
+  isLocalWorkerRunning?: () => boolean;
+}
+
 export interface NodeAppBindings {
   SESSION_STORE: SessionStore;
   IDENTITY_PROVIDER?: IdentityProvider;
   APP_KV: KeyValueStore;
   PING_REDIS?: () => Promise<void>;
+  QUEUE_WORKER_PROBE?: NodeQueueWorkerProbe;
   REVIEW_QUEUE: QueueProducer<ReviewJobMessage>;
   REVIEW_ORCHESTRATOR?: JobOrchestrator;
 
@@ -37,6 +45,7 @@ export function createNodeEnv(stubs: {
   SESSION_STORE: SessionStore;
   APP_KV: KeyValueStore;
   PING_REDIS?: () => Promise<void>;
+  QUEUE_WORKER_PROBE?: NodeQueueWorkerProbe;
   REVIEW_QUEUE: QueueProducer<ReviewJobMessage>;
   REVIEW_ORCHESTRATOR?: JobOrchestrator;
 }): NodeAppBindings {

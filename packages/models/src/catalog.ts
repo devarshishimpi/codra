@@ -4,6 +4,16 @@ import { assertPublicBaseUrl } from "./url-guard";
 
 const MODEL_LIST_TIMEOUT_MS = 8_000;
 const ERROR_BODY_LIMIT = 500;
+
+export class ModelCatalogRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ModelCatalogRequestError";
+  }
+}
 const CLOUDFLARE_TEXT_GENERATION_MODELS = [
   "@cf/moonshotai/kimi-k2.6",
   "@cf/zai-org/glm-4.7-flash",
@@ -204,8 +214,9 @@ export async function listProviderModels(input: {
         }),
     );
     if (!response.ok)
-      throw new Error(
+      throw new ModelCatalogRequestError(
         `OpenAI model list failed with ${response.status}: ${await limitedErrorBody(response)}`,
+        response.status,
       );
     const models = extractOpenAiModels(
       (await response.json()) as OpenAIModelsResponse,
@@ -233,8 +244,9 @@ export async function listProviderModels(input: {
         }),
     );
     if (!response.ok)
-      throw new Error(
+      throw new ModelCatalogRequestError(
         `Anthropic model list failed with ${response.status}: ${await limitedErrorBody(response)}`,
+        response.status,
       );
     return extractAnthropicModels(
       (await response.json()) as AnthropicModelsResponse,
@@ -262,8 +274,9 @@ export async function listProviderModels(input: {
         }),
     );
     if (!response.ok)
-      throw new Error(
+      throw new ModelCatalogRequestError(
         `Google model list failed with ${response.status}: ${await limitedErrorBody(response)}`,
+        response.status,
       );
     return extractGeminiModels((await response.json()) as GeminiModelsResponse);
   }
@@ -299,8 +312,9 @@ async function listCloudflareModels(accountId?: string, apiToken?: string) {
     return CLOUDFLARE_TEXT_GENERATION_MODELS;
   }
   if (!response.ok)
-    throw new Error(
+    throw new ModelCatalogRequestError(
       `Cloudflare model list failed with ${response.status}: ${await limitedErrorBody(response)}`,
+      response.status,
     );
   const models = extractCloudflareModels(
     (await response.json()) as CloudflareModelsResponse,

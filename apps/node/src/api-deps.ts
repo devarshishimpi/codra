@@ -1,11 +1,27 @@
-import { createSharedApiDeps, type HealthProbesPort } from "@codraoss/api";
+import {
+  createSharedApiDeps,
+  type HealthProbesPort,
+  type SetupChecksPort,
+} from "@codraoss/api";
 import { getOrFetchRawDiffForCompletedJob } from "@codraoss/core";
 import { queryRows } from "@codraoss/db/client";
 import type { NodeAppBindings } from "./env";
 import { logger } from "@codraoss/api/logger";
+import { createNodeSetupChecks } from "./adapters/setup-checks";
 import { createReviewRuntime } from "./runtime";
 
 const nodeHealthProbes = new WeakMap<NodeAppBindings, HealthProbesPort>();
+const nodeSetupChecks = new WeakMap<NodeAppBindings, SetupChecksPort>();
+
+function getNodeSetupChecks(env: NodeAppBindings): SetupChecksPort {
+  const existing = nodeSetupChecks.get(env);
+  if (existing) {
+    return existing;
+  }
+  const checks = createNodeSetupChecks(env);
+  nodeSetupChecks.set(env, checks);
+  return checks;
+}
 
 function getNodeHealthProbes(env: NodeAppBindings): HealthProbesPort {
   const existing = nodeHealthProbes.get(env);
@@ -83,5 +99,6 @@ export function createNodeApiDeps(env: NodeAppBindings) {
     githubAppWebhookSecret: env.GITHUB_APP_WEBHOOK_SECRET,
     llmConfigEncryptionKey: env.LLM_CONFIG_ENCRYPTION_KEY,
     health: getNodeHealthProbes(env),
+    setupChecks: getNodeSetupChecks(env),
   });
 }
