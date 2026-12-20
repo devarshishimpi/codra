@@ -145,6 +145,8 @@ async function trackMergedRevert(
     prBody: string | null | undefined;
   },
 ): Promise<void> {
+  if (!Number.isInteger(input.prNumber) || input.prNumber <= 0) return;
+
   const revert = detectRevert(input.prTitle, input.prBody);
   if (!revert) return;
 
@@ -267,6 +269,7 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     repo,
   });
 
+  // Disabled repositories intentionally skip all non-feedback PR webhook processing, including revert tracking.
   if (repoConfig.enabled === false) {
     return c.json(
       { ok: true, ignored: true, reason: "repository_disabled" },
@@ -279,7 +282,9 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
       normalized.payload as ChangeRequestWebhookPayload;
     if (
       changeRequestPayload.action === "closed" &&
-      changeRequestPayload.changeRequest?.merged === true
+      changeRequestPayload.changeRequest?.merged === true &&
+      Number.isInteger(changeRequestPayload.changeRequest.number) &&
+      changeRequestPayload.changeRequest.number > 0
     ) {
       await trackMergedRevert(c, {
         owner,

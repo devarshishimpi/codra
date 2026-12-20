@@ -69,7 +69,43 @@ describe("detectRevert", () => {
         "Example:\n```\nThis reverts commit deadbeef\n```",
       ),
     ).toBeNull();
+    expect(
+      detectRevert(
+        "Document tilde fence",
+        "Example:\n~~~\nThis reverts commit deadbeef\n~~~",
+      ),
+    ).toBeNull();
+    expect(
+      detectRevert(
+        "Document unclosed fence",
+        "Example:\n```\nThis reverts commit deadbeef\nMore code without closing fence",
+      ),
+    ).toBeNull();
+    expect(
+      detectRevert(
+        "Document nested 4-backtick fence",
+        "Example:\n````markdown\n```\nThis reverts commit deadbeef\n```\nStill inside outer fence: This reverts commit feedface\n````",
+      ),
+    ).toBeNull();
+    expect(
+      detectRevert(
+        "Document inline code revert message",
+        "See `This reverts commit deadbeef` and ``This reverts commit cafe123`` for format.",
+      ),
+    ).toBeNull();
     expect(detectRevert(null, null)).toBeNull();
     expect(detectRevert(undefined, undefined)).toBeNull();
+  });
+
+  it("still detects commit SHA outside closed fences and inline code spans", () => {
+    expect(
+      detectRevert(
+        "Manual rollback",
+        "Ignore `This reverts commit 1111111`.\n```\nThis reverts commit 2222222\n```\nThis reverts commit ABCDEF1.",
+      ),
+    ).toEqual({
+      revertedPrTitle: null,
+      revertedCommitSha: "abcdef1",
+    });
   });
 });

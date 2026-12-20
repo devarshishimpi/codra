@@ -181,9 +181,9 @@ describe("findLatestDoneJobByCommitOrPrTitle & markJobReverted (mocked DbClient)
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("skips commit_sha for odd-length, non-hex, and short SHAs and trims prTitle", async () => {
+  it("skips commit_sha for odd-length, non-hex, and <7-char SHAs and trims prTitle", async () => {
     const row = makeJobRow({ pr_title: "Squashed PR" });
-    for (const invalidSha of ["abc", "g".repeat(40), "deadbeef"]) {
+    for (const invalidSha of ["abc", "g".repeat(40), "deadbe"]) {
       const query = vi.fn().mockResolvedValueOnce([row]);
       const client: DbClient = {
         query,
@@ -207,6 +207,59 @@ describe("findLatestDoneJobByCommitOrPrTitle & markJobReverted (mocked DbClient)
       expect(query.mock.calls[0][0]).toContain("j.pr_title = $3");
       expect(query.mock.calls[0][1]).toEqual(["acme", "widgets", "Squashed PR"]);
     }
+  });
+
+  it("matches abbreviated 7-39 hex SHAs via lowercase prefix LIKE and falls back to prTitle", async () => {
+    const row = makeJobRow({ outcome: null });
+    const queryMatch = vi.fn().mockResolvedValueOnce([row]);
+    const clientMatch: DbClient = {
+      query: queryMatch,
+      transaction: async (fn) => fn(clientMatch),
+    };
+
+    const matched = await runWithDb(
+      dummyEnv,
+      () =>
+        findLatestDoneJobByCommitOrPrTitle(dummyEnv, {
+          owner: "acme",
+          repo: "widgets",
+          commitSha: "  DEADBEEF12  ",
+        }),
+      clientMatch,
+    );
+
+    expect(matched?.id).toBe(JOB_ID);
+    expect(queryMatch).toHaveBeenCalledTimes(1);
+    expect(queryMatch.mock.calls[0][0]).toContain(
+      "encode(j.commit_sha, 'hex') LIKE $3 || '%'",
+    );
+    expect(queryMatch.mock.calls[0][1]).toEqual(["acme", "widgets", "deadbeef12"]);
+
+    const queryFallback = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row]);
+    const clientFallback: DbClient = {
+      query: queryFallback,
+      transaction: async (fn) => fn(clientFallback),
+    };
+
+    const fellBack = await runWithDb(
+      dummyEnv,
+      () =>
+        findLatestDoneJobByCommitOrPrTitle(dummyEnv, {
+          owner: "acme",
+          repo: "widgets",
+          commitSha: "abcdef1",
+          prTitle: "Add retry",
+        }),
+      clientFallback,
+    );
+
+    expect(fellBack?.id).toBe(JOB_ID);
+    expect(queryFallback).toHaveBeenCalledTimes(2);
+    expect(queryFallback.mock.calls[0][1]).toEqual(["acme", "widgets", "abcdef1"]);
+    expect(queryFallback.mock.calls[1][1]).toEqual(["acme", "widgets", "Add retry"]);
   });
 
   it("accepts 64-char SHA-256 commitSha values for commit_sha lookup", async () => {

@@ -193,4 +193,40 @@ dbDescribe("job outcome and revert detection", () => {
     });
     expect(notFound).toBeNull();
   });
+
+  it("finds a done job by abbreviated 7-39 char commitSha prefix and falls back to prTitle", async () => {
+    const repo = uniqueName("outcome-abbrev-sha");
+    const fullSha = `deadbeef1234${"0".repeat(28)}`;
+    const job = await createAndMaybeCompleteJob({
+      repo,
+      prNumber: 55,
+      prTitle: "Prefix lookup PR",
+      commitSha: fullSha,
+      done: true,
+    });
+
+    const foundShort = await findLatestDoneJobByCommitOrPrTitle(env, {
+      owner: "test-owner",
+      repo,
+      commitSha: "DEADBEE",
+      prTitle: "Other title",
+    });
+    expect(foundShort?.id).toBe(job.id);
+
+    const foundMedium = await findLatestDoneJobByCommitOrPrTitle(env, {
+      owner: "test-owner",
+      repo,
+      commitSha: "deadbeef1234",
+      prTitle: "Other title",
+    });
+    expect(foundMedium?.id).toBe(job.id);
+
+    const foundFallback = await findLatestDoneJobByCommitOrPrTitle(env, {
+      owner: "test-owner",
+      repo,
+      commitSha: "1234567",
+      prTitle: "Prefix lookup PR",
+    });
+    expect(foundFallback?.id).toBe(job.id);
+  });
 });

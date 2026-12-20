@@ -5,6 +5,7 @@ import { createMockPRWebhook, createTestEnv, uniqueName } from "../helpers";
 import { signPayload } from "../mocks/fixtures";
 
 function createMockWebhookEnv(options?: {
+  enabled?: boolean;
   labels?: boolean;
   repositoryId?: number | null;
   findLatestDoneJobByCommitOrPrTitle?: ReturnType<typeof vi.fn>;
@@ -40,7 +41,7 @@ function createMockWebhookEnv(options?: {
       config: {
         ...baseDeps.config,
         loadRepoConfig: vi.fn(async () => ({
-          enabled: true,
+          enabled: options?.enabled ?? true,
           parsedJson: {
             ...defaultRepoConfig,
             review: {
@@ -291,5 +292,67 @@ describe("Webhook revert tracking (unit)", () => {
         error: "DB connection failed",
       }),
     );
+  });
+
+  it("skips revert lookup for invalid PR numbers or disabled repositories", async () => {
+    const findLatestDoneJobByCommitOrPrTitle = vi.fn();
+    const markJobReverted = vi.fn();
+    const { env: enabledEnv } = createMockWebhookEnv({
+      findLatestDoneJobByCommitOrPrTitle,
+      markJobReverted,
+    });
+
+    for (const badNumber of [0, -1, 1.5, Number.NaN]) {
+      const resp = await postWebhook(
+        app,
+        enabledEnv,
+        createMockPRWebhook({
+          action: "closed",
+          pull_request: {
+            number: badNumber,
+            title: 'Revert "Add caching layer"',
+            body: `This reverts commit ${"a".repeat(40)}.`,
+            user: { login: "octocat" },
+            head: { sha: "b".repeat(40), ref: "revert" },
+            base: { sha: "c".repeat(40), ref: "main" },
+            draft: false,
+            merged: true,
+          },
+        }),
+      );
+      expect(resp.status).toBe(202);
+    }
+
+    const { env: disabledEnv } = createMockWebhookEnv({
+      enabled: false,
+      findLatestDoneJobByCommitOrPrTitle,
+      markJobReverted,
+    });
+    const disabledResp = await postWebhook(
+      app,
+      disabledEnv,
+      createMockPRWebhook({
+        action: "closed",
+        pull_request: {
+          number: 104,
+          title: 'Revert "Add caching layer"',
+          body: `This reverts commit ${"a".repeat(40)}.`,
+          user: { login: "octocat" },
+          head: { sha: "b".repeat(40), ref: "revert" },
+          base: { sha: "c".repeat(40), ref: "main" },
+          draft: false,
+          merged: true,
+        },
+      }),
+    );
+    expect(disabledResp.status).toBe(202);
+    expect(await disabledResp.json()).toEqual({
+      ok: true,
+      ignored: true,
+      reason: "repository_disabled",
+    });
+
+    expect(findLatestDoneJobByCommitOrPrTitle).not.toHaveBeenCalled();
+    expect(markJobReverted).not.toHaveBeenCalled();
   });
 });
