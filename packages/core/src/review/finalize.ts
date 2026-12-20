@@ -20,6 +20,7 @@ import {
 import { FRESH_INVOCATION_YIELD_SECONDS } from "../constants";
 import { sendReviewTelemetry } from "./telemetry";
 import { applyFindingGates } from "./gate-pipeline";
+import { applyConvergenceSummaryNote } from "./convergence";
 
 /**
  * Why a completed review is less than the whole pull request, for the job record the dashboard reads.
@@ -162,28 +163,12 @@ export async function runFinalizePhase(
   });
 
   const {
-    finalComments,
-    dispositions,
-    verifyReasons,
-    verificationSkipped,
-    suppressedComments,
-    droppedBySuppression,
-    beforeVerifyList,
-    droppedByVerification,
-    droppedByCap,
-    omittedCount,
-    droppedByFilters,
-    withheldByParser,
-    byClaimType,
+    finalComments, dispositions, verifyReasons, verificationSkipped,
+    suppressedComments, droppedBySuppression, beforeVerifyList,
+    droppedByVerification, droppedByCap, omittedCount,
+    droppedByFilters, withheldByParser, byClaimType, convergence,
   } = await applyFindingGates({
-    env,
-    job,
-    config,
-    files,
-    model,
-    effectiveMaxComments,
-    reviewedComments,
-    reviews,
+    env, job, config, files, model, effectiveMaxComments, reviewedComments, reviews,
   });
 
   logger.info("Finding pipeline outcome", {
@@ -249,15 +234,18 @@ export async function runFinalizePhase(
   });
   await heartbeatAndCheckSuperseded(env, job.id, leaseOwner);
 
-  const formattedSummary = formatter.formatReviewOverview({
-    commitSha: pr.head.sha,
-    postedFindings: finalComments.length,
-    filesReviewed: files.length,
-    linesReviewed: files.reduce((sum, file) => sum + file.lineCount, 0),
-    withheldFindings:
-      withheldByParser + droppedByFilters + droppedByVerification,
-    filesFailed: failedFileCount,
-  });
+  const formattedSummary = applyConvergenceSummaryNote(
+    formatter.formatReviewOverview({
+      commitSha: pr.head.sha,
+      postedFindings: finalComments.length,
+      filesReviewed: files.length,
+      linesReviewed: files.reduce((sum, file) => sum + file.lineCount, 0),
+      withheldFindings:
+        withheldByParser + droppedByFilters + droppedByVerification,
+      filesFailed: failedFileCount,
+    }),
+    convergence,
+  );
 
   // Skipped-file counts are dashboard information, not PR content: skips have more than one cause.
   if (filesOverCap > 0) {

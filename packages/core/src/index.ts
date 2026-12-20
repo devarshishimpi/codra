@@ -25,6 +25,14 @@ export {
   verifyFindings,
   type VerifyDrop,
   type VerifyOutcome,
+  applyConvergenceSummaryNote,
+  evaluateConvergencePolicy,
+  formatConvergenceNote,
+  formatConvergenceStopSummary,
+  isRoundCapExceeded,
+  tightenSeverity,
+  type ConvergencePolicyDecision,
+  type ReviewSeverity,
 } from "./review";
 
 export {

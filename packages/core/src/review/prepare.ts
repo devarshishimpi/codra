@@ -5,6 +5,10 @@ import { getDiffFiles } from "./diff-cache";
 import type { RejectedExemplar } from "../prompts/file-review";
 import { type PersistedReviewJob, enqueueJobPhase } from "./phase-control";
 import {
+  evaluateConvergencePolicy,
+  formatConvergenceStopSummary,
+} from "./convergence";
+import {
   JOB_LEASE_SECONDS,
   FRESH_INVOCATION_YIELD_SECONDS,
 } from "../constants";
@@ -40,6 +44,49 @@ export async function runPreparePhase(
     });
     checkRunId = checkRun.id;
     await env.jobs.updateJobCheckRun(job.id, checkRun.id);
+  }
+
+  const convergence = evaluateConvergencePolicy(job, config);
+  if (convergence.action === "stop") {
+    const stopSummary = formatConvergenceStopSummary(config);
+    await env.jobs.completePreparationStep(job.id, 0);
+    await env.jobs.updateJobStep(job.id, "Reviewing Files", { status: "done" });
+    await env.jobs.heartbeatJobLease(job.id, leaseOwner, JOB_LEASE_SECONDS);
+    await env.jobs.completeJob(job.id, {
+      verdict: "comment",
+      fileCount: 0,
+      commentCount: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      summaryMarkdown: stopSummary,
+      reviewId: null,
+      summaryModel: null,
+      errorMessage: null,
+    });
+
+    if (checkRunId) {
+      try {
+        await github.updateCheckRun(job.owner, job.repo, checkRunId, {
+          status: "completed",
+          conclusion: "neutral",
+          title: "Auto-review paused",
+          summary: stopSummary,
+        });
+        await env.jobs.markJobCheckRunCompleted(job.id);
+      } catch (error) {
+        logger.warn(
+          `Failed to update paused check run for job ${job.id}; leaving best-effort`,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+
+    logger.info("Auto-review paused by convergence policy", {
+      jobId: job.id,
+      reviewRound: convergence.reviewRound,
+      maxReviewRounds: convergence.maxReviewRounds,
+    });
+    return;
   }
 
   const { maxFiles } = await env.settings.getReviewSettings();
