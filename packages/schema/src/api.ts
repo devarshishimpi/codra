@@ -44,6 +44,8 @@ export const apiActions = [
   "account.write",
   "account.updatesEmail.write",
   "reviews.enqueue",
+  "setupChecks.read",
+  "setupChecks.run",
 ] as const;
 
 export type KnownApiAction = (typeof apiActions)[number];
@@ -114,3 +116,8 @@ export type ModelConfigsResponse = {
     error: string;
   }>;
 };
+
+export type {
+  SetupCheckDefinitionsResponse,
+  SetupChecksResponse,
+} from "./schema-setup-checks";

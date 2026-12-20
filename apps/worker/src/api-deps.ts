@@ -3,6 +3,7 @@ import { queryRows } from "@codraoss/db/client";
 import type { AppBindings } from "./env";
 import { CloudflareSessionStore } from "./sessions";
 import { createReviewRuntime } from "./adapters";
+import { createWorkerSetupChecks } from "./adapters/setup-checks";
 import { logger } from "./core/logger";
 import { getOrFetchRawDiffForCompletedJob } from "./core/review";
 
@@ -68,5 +69,6 @@ export function createApiRouterDeps(env: AppBindings, _ctx: ExecutionContext) {
         await env.APP_KV.get("__health_check__");
       },
     },
+    setupChecks: createWorkerSetupChecks(env),
   });
 }

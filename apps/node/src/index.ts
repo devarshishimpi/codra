@@ -48,15 +48,23 @@ redisClient.on("error", (err) => {
 
 const reviewQueue = new Queue("codra-reviews", { connection: redisClient });
 
+const pingRedis = async () => {
+  // Fail fast when disconnected instead of queueing commands on ioredis's offlineQueue.
+  if (redisClient.status !== "ready") {
+    throw new Error(`Redis client not ready (${redisClient.status})`);
+  }
+  await redisClient.ping();
+};
+
 const stubs = {
   SESSION_STORE: new RedisSessionStore(redisClient),
   APP_KV: new RedisKVAdapter(redisClient),
-  PING_REDIS: async () => {
-    // Fail fast when disconnected instead of queueing commands on ioredis's offlineQueue.
-    if (redisClient.status !== "ready") {
-      throw new Error(`Redis client not ready (${redisClient.status})`);
-    }
-    await redisClient.ping();
+  PING_REDIS: pingRedis,
+  QUEUE_WORKER_PROBE: {
+    pingRedis,
+    getActiveWorkersCount: () => reviewQueue.getWorkersCount(),
+    localWorkerExpected: process.env.START_WORKER !== "false",
+    isLocalWorkerRunning: () => Boolean(worker?.isRunning()),
   },
   REVIEW_QUEUE: new RedisQueueAdapter(reviewQueue),
   REVIEW_ORCHESTRATOR: undefined as NodeOrchestrator | undefined,

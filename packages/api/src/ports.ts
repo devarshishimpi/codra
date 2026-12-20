@@ -4,6 +4,7 @@ import type {
   ReviewRuntime,
 } from "@codraoss/core/ports";
 import type { ApiAction } from "@codraoss/schema/api";
+import type { SetupCheckRuntime, SetupCheckStatus } from "@codraoss/schema";
 
 // Type stubs that represent what the API layer requires.
 // By importing types from @codraoss/db, we avoid a runtime dependency while retaining type safety.
@@ -157,6 +158,24 @@ export interface HealthProbesPort {
   kv: () => Promise<void>;
 }
 
+export type SetupCheckDetailValue = string | number | boolean | null;
+
+export interface SetupCheckProbeResult {
+  status: SetupCheckStatus;
+  explanation: string;
+  nextStep: string;
+  details?: Record<string, SetupCheckDetailValue>;
+}
+
+export interface SetupChecksPort {
+  runtime: SetupCheckRuntime;
+  checkGitHubApp?: () => Promise<SetupCheckProbeResult>;
+  checkWebhook?: () => Promise<SetupCheckProbeResult>;
+  checkModelProviders?: () => Promise<SetupCheckProbeResult>;
+  checkQueueWorker?: () => Promise<SetupCheckProbeResult>;
+  checkPostgres?: () => Promise<SetupCheckProbeResult>;
+}
+
 export interface ApiRouterDeps {
   repositories: RepositoriesPort;
   gitProvider: {
@@ -174,6 +193,7 @@ export interface ApiRouterDeps {
   authz?: AuthzPort;
   checkQuota?: (input: QuotaCheckInput) => Promise<QuotaResult>;
   health?: HealthProbesPort;
+  setupChecks?: SetupChecksPort;
 }
 
 export interface ApiEnv {
