@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runPostgresCheck } from "@codraoss/api";
 import { runWithDb, type DbClient } from "@codraoss/db/client";
 import { createNodeApiDeps } from "../../apps/node/src/api-deps";
 import { createNodeSetupChecks } from "../../apps/node/src/adapters/setup-checks";
@@ -57,14 +58,20 @@ describe("setup-checks runtime adapters (Cloudflare Worker and Node)", () => {
     );
     expect(query).toHaveBeenCalledWith("SELECT clock_timestamp()", []);
 
-    const queueBound = await deps.setupChecks!.checkQueueWorker!();
-    expect(queueBound.status).toBe("unavailable");
+    expect((await deps.setupChecks!.checkQueueWorker!()).status).toBe("unavailable");
 
-    const missingBindings = await createWorkerSetupChecks({
+    const missingQueue = await createWorkerSetupChecks({
       ...env,
       REVIEW_QUEUE: undefined,
     } as any).checkQueueWorker!();
-    expect(missingBindings.status).toBe("failed");
+    expect(missingQueue.status).toBe("failed");
+
+    const missingWorkflow = await createWorkerSetupChecks({
+      ...env,
+      REVIEW_WORKFLOW: undefined,
+    } as any).checkQueueWorker!();
+    expect(missingWorkflow.status).toBe("failed");
+    expect(missingWorkflow.explanation).toContain("REVIEW_WORKFLOW");
   });
 
   it("wires Node setupChecks with SELECT 1, Redis/BullMQ checks, and WeakMap reuse", async () => {
@@ -118,7 +125,32 @@ describe("setup-checks runtime adapters (Cloudflare Worker and Node)", () => {
     expect(query).toHaveBeenCalledWith("SELECT 1", []);
     expect((await deps1.setupChecks!.checkQueueWorker!()).status).toBe("passed");
 
-    const noWorkers = await createNodeSetupChecks({
+    const externalOnlyWhenLocalStopped = await createNodeSetupChecks({
+      ...nodeEnv,
+      QUEUE_WORKER_PROBE: {
+        pingRedis: async () => {},
+        getActiveWorkersCount: async () => 2,
+        localWorkerExpected: true,
+        isLocalWorkerRunning: () => false,
+      },
+    }).checkQueueWorker!();
+    expect(externalOnlyWhenLocalStopped.status).toBe("passed");
+    expect(externalOnlyWhenLocalStopped.explanation).toContain(
+      "local BullMQ worker is not running",
+    );
+
+    const localStoppedNoWorkers = await createNodeSetupChecks({
+      ...nodeEnv,
+      QUEUE_WORKER_PROBE: {
+        pingRedis: async () => {},
+        getActiveWorkersCount: async () => 0,
+        localWorkerExpected: true,
+        isLocalWorkerRunning: () => false,
+      },
+    }).checkQueueWorker!();
+    expect(localStoppedNoWorkers.status).toBe("failed");
+
+    const noWorkersStartFalse = await createNodeSetupChecks({
       ...nodeEnv,
       QUEUE_WORKER_PROBE: {
         pingRedis: async () => {},
@@ -126,13 +158,41 @@ describe("setup-checks runtime adapters (Cloudflare Worker and Node)", () => {
         localWorkerExpected: false,
       },
     }).checkQueueWorker!();
-    expect(noWorkers.status).toBe("failed");
+    expect(noWorkersStartFalse.status).toBe("failed");
+
+    const workersQueryFails = await createNodeSetupChecks({
+      ...nodeEnv,
+      QUEUE_WORKER_PROBE: {
+        pingRedis: async () => {},
+        getActiveWorkersCount: async () => {
+          throw new Error("NOPERM");
+        },
+        localWorkerExpected: true,
+      },
+    }).checkQueueWorker!();
+    expect(workersQueryFails.status).toBe("failed");
 
     const pingOnly = await createNodeSetupChecks({
       ...nodeEnv,
       QUEUE_WORKER_PROBE: undefined,
     }).checkQueueWorker!();
     expect(pingOnly.status).toBe("unavailable");
+
+    const pingFails = await createNodeSetupChecks({
+      ...nodeEnv,
+      QUEUE_WORKER_PROBE: undefined,
+      PING_REDIS: async () => {
+        throw new Error("redis down");
+      },
+    }).checkQueueWorker!();
+    expect(pingFails.status).toBe("failed");
+
+    const noProbes = await createNodeSetupChecks({
+      ...nodeEnv,
+      QUEUE_WORKER_PROBE: undefined,
+      PING_REDIS: undefined,
+    }).checkQueueWorker!();
+    expect(noProbes.status).toBe("unavailable");
 
     const redisDown = await createNodeSetupChecks({
       ...nodeEnv,
@@ -146,5 +206,67 @@ describe("setup-checks runtime adapters (Cloudflare Worker and Node)", () => {
     }).checkQueueWorker!();
     expect(redisDown.status).toBe("failed");
     expect(JSON.stringify(redisDown)).not.toContain("secret");
+  });
+
+  it("surfaces PostgreSQL cold-start latency, 57P03, CONNECTION_CLOSED, 28P01, 3D000, 42P01, wrapped cause, and timeouts", async () => {
+    vi.useFakeTimers();
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const slowPending = runPostgresCheck(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        { timeoutMs: 5_000, coldStartThresholdMs: 1_500 },
+      );
+      await vi.advanceTimersByTimeAsync(2_100);
+      const slowResult = await slowPending;
+      expect(slowResult.status).toBe("passed");
+      expect(slowResult.details?.coldStartLikely).toBe(true);
+
+      let rejectLate!: (err: Error) => void;
+      const timeoutPending = runPostgresCheck(
+        () => new Promise<void>((_, reject) => { rejectLate = reject; }),
+        { timeoutMs: 1_000 },
+      );
+      await vi.advanceTimersByTimeAsync(1_100);
+      const timeoutResult = await timeoutPending;
+      expect(timeoutResult.status).toBe("failed");
+      expect(timeoutResult.details?.timedOut).toBe(true);
+      expect(timeoutResult.details?.coldStartLikely).toBe(true);
+
+      rejectLate(new Error("postgres://admin:topsecret@neon.tech/codra"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      vi.useRealTimers();
+    }
+
+    const wrapped57P03 = await runPostgresCheck(async () => {
+      throw new Error("query failed", {
+        cause: Object.assign(new Error("starting up"), { code: "57P03" }),
+      });
+    });
+    expect(wrapped57P03.status).toBe("failed");
+    expect(wrapped57P03.details?.code).toBe("57P03");
+    expect(wrapped57P03.details?.coldStartLikely).toBe(true);
+
+    const connClosed = await runPostgresCheck(async () => {
+      throw Object.assign(new Error("closed"), { code: "CONNECTION_CLOSED" });
+    });
+    expect(connClosed.details?.coldStartLikely).toBe(true);
+    expect(connClosed.explanation.toLowerCase()).toContain("cold start");
+
+    for (const [code, fragment] of [
+      ["28P01", "credentials"],
+      ["3D000", "does not exist"],
+      ["42P01", "42P01"],
+    ] as const) {
+      const res = await runPostgresCheck(async () => {
+        throw Object.assign(new Error("postgres://user:topsecret@db.internal:5432/codra"), { code });
+      });
+      expect(res.status).toBe("failed");
+      expect(res.explanation).toContain(fragment);
+      expect(JSON.stringify(res)).not.toContain("topsecret");
+    }
   });
 });

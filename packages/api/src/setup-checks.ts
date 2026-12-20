@@ -5,15 +5,16 @@ import type { PlatformDeps } from "./create-deps";
 import type { PlatformPort, SetupCheckProbeResult, SetupChecksPort } from "./ports";
 import {
   CheckTimeoutError,
+  classifyPostgresFailure,
+  withCheckTimeout,
+} from "./setup-checks-errors";
+import {
   DEFAULT_GITHUB_CHECK_TIMEOUT_MS,
-  isTimeoutFailure,
-  readErrorCode,
   readWebhookDeliverySummary,
   runGitHubAppCheck,
-  runModelProvidersCheck,
   runWebhookCheck,
-  withCheckTimeout,
 } from "./setup-checks-integrations";
+import { runModelProvidersCheck } from "./setup-checks-providers";
 
 export const DEFAULT_DB_CHECK_TIMEOUT_MS = 10_000;
 export const DEFAULT_COLD_START_THRESHOLD_MS = 1_500;
@@ -57,76 +58,41 @@ export async function runPostgresCheck(
     };
   } catch (error) {
     const latencyMs = Date.now() - startedAt;
-    const code = readErrorCode(error);
-    const timedOut = isTimeoutFailure(error);
-    const coldStartLikely =
-      timedOut || code === "57P03" || code === "CONNECTION_CLOSED";
+    const info = classifyPostgresFailure(error, `connection timed out after ${latencyMs}ms`);
 
     options.logger?.warn("Setup check failed: postgres", {
       error: error instanceof Error ? error.name : "unknown",
-      ...(code ? { code } : {}),
-      timedOut,
-      coldStartLikely,
+      ...(info.code ? { code: info.code } : {}),
+      timedOut: info.timedOut,
+      coldStartLikely: info.coldStartLikely,
       latencyMs,
     });
 
-    if (timedOut) {
-      return {
-        status: "failed",
-        explanation: `PostgreSQL connection timed out after ${latencyMs}ms (database may still be waking from a suspended cold start or is unreachable).`,
-        nextStep:
-          "Wait a few seconds for serverless PostgreSQL to finish waking and run the check again, or verify database connectivity.",
-        details: { latencyMs, timedOut: true, coldStartLikely: true },
-      };
-    }
-
-    if (code === "57P03") {
-      return {
-        status: "failed",
-        explanation:
-          "PostgreSQL is currently starting up (cold start in progress).",
-        nextStep:
-          "Wait a few seconds for the database to finish starting and run the check again.",
-        details: { latencyMs, timedOut: false, coldStartLikely: true, code },
-      };
-    }
-
-    if (code === "28P01" || code === "28000") {
-      return {
-        status: "failed",
-        explanation: "PostgreSQL rejected the configured database credentials.",
-        nextStep:
-          "Verify your database username and password in DATABASE_URL or Hyperdrive settings.",
-        details: { latencyMs, timedOut: false, coldStartLikely: false, code },
-      };
-    }
-
-    if (code === "3D000") {
-      return {
-        status: "failed",
-        explanation: "Configured PostgreSQL database does not exist.",
-        nextStep:
-          "Verify the database name in DATABASE_URL or Hyperdrive and run database migrations.",
-        details: { latencyMs, timedOut: false, coldStartLikely: false, code },
-      };
-    }
-
-    if (code) {
-      return {
-        status: "failed",
-        explanation: `PostgreSQL connection check failed (${code}).`,
-        nextStep:
-          "Verify PostgreSQL is running and reachable from this runtime.",
-        details: { latencyMs, timedOut: false, coldStartLikely, code },
-      };
-    }
+    const explanation =
+      info.code === "28P01" ||
+      info.code === "28000" ||
+      info.code === "57P03" ||
+      info.code === "CONNECTION_CLOSED" ||
+      info.timedOut
+        ? `${info.reason}.`
+        : info.code === "3D000"
+          ? "Configured PostgreSQL database does not exist (3D000)."
+          : info.code === "42P01"
+            ? "PostgreSQL is reachable, but required schema tables are missing (42P01)."
+            : info.code
+              ? `PostgreSQL connection check failed (${info.code}).`
+              : "PostgreSQL connection check failed.";
 
     return {
       status: "failed",
-      explanation: "PostgreSQL connection check failed.",
-      nextStep:
-        "Check PostgreSQL availability and connection configuration, then retry.",
-      details: { latencyMs, timedOut: false, coldStartLikely: false },
+      explanation,
+      nextStep: info.nextStep,
+      details: {
+        latencyMs,
+        timedOut: info.timedOut,
+        coldStartLikely: info.coldStartLikely,
+        ...(info.code ? { code: info.code } : {}),
+      },
     };
   }
 }

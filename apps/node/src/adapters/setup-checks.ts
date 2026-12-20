@@ -56,13 +56,21 @@ async function checkNodeQueueWorker(
     };
 
     if (localRunning || activeWorkers > 0) {
+      let explanation: string;
+      let nextStep = "No action needed.";
+      if (probe.localWorkerExpected && !localRunning && activeWorkers > 0) {
+        explanation = `Redis is reachable and ${activeWorkers} external BullMQ worker(s) are active, though the local BullMQ worker is not running.`;
+        nextStep =
+          "Check Node server logs if the local worker was expected to run, or rely on external workers.";
+      } else if (activeWorkers > 0) {
+        explanation = `Redis is reachable and ${activeWorkers} BullMQ worker(s) are active.`;
+      } else {
+        explanation = "Redis is reachable and the local BullMQ worker is running.";
+      }
       return {
         status: "passed",
-        explanation:
-          activeWorkers > 0
-            ? `Redis is reachable and ${activeWorkers} BullMQ worker(s) are active.`
-            : "Redis is reachable and the local BullMQ worker is running.",
-        nextStep: "No action needed.",
+        explanation,
+        nextStep,
         details,
       };
     }

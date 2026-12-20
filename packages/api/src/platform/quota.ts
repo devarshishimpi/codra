@@ -5,11 +5,13 @@ export interface DefaultQuotaOptions {
   windowSeconds?: number;
   maxReviewsPerWindow?: number;
   maxRetriesPerWindow?: number;
+  maxSetupChecksPerWindow?: number;
 }
 
 export const DEFAULT_QUOTA_WINDOW_SECONDS = 600; // 10 minutes
 export const DEFAULT_MAX_REVIEWS_PER_WINDOW = 30; // 30 review requests per 10 minutes per repo/installation
 export const DEFAULT_MAX_RETRIES_PER_WINDOW = 20; // 20 retries per 10 minutes per user/action
+export const DEFAULT_MAX_SETUP_CHECKS_PER_WINDOW = 10; // 10 on-demand setup check runs per 10 minutes per user
 
 export function createDefaultQuotaChecker(
   kv: KvCompat,
@@ -18,11 +20,15 @@ export function createDefaultQuotaChecker(
   const windowSeconds = options.windowSeconds ?? DEFAULT_QUOTA_WINDOW_SECONDS;
   const maxReviews = options.maxReviewsPerWindow ?? DEFAULT_MAX_REVIEWS_PER_WINDOW;
   const maxRetries = options.maxRetriesPerWindow ?? DEFAULT_MAX_RETRIES_PER_WINDOW;
+  const maxSetupChecks =
+    options.maxSetupChecksPerWindow ?? DEFAULT_MAX_SETUP_CHECKS_PER_WINDOW;
 
   return async (input: QuotaCheckInput): Promise<QuotaResult> => {
     let limit = maxReviews;
     if (input.action === "jobs.retry" || input.action === "jobs.rerun") {
       limit = maxRetries;
+    } else if (input.action === "setupChecks.run") {
+      limit = maxSetupChecks;
     }
 
     const subjectKey =

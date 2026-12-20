@@ -59,13 +59,13 @@ export const SETUP_CHECK_DEFINITIONS: readonly SetupCheckDefinition[] = [
     id: "webhook",
     label: "Webhook Delivery",
     description:
-      "Verifies webhook signature configuration and inspects recorded webhook delivery history.",
+      "Verifies webhook signature configuration and queries PostgreSQL for recorded webhook delivery history.",
   },
   {
     id: "model_providers",
     label: "Model Providers",
     description:
-      "Verifies saved LLM provider encryption and credentials for enabled providers.",
+      "Queries PostgreSQL for enabled LLM providers and verifies their saved encryption and credentials.",
   },
   {
     id: "queue_worker",
