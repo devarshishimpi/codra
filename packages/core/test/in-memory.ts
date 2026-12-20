@@ -229,8 +229,29 @@ export function createInMemoryRuntime(
         return newJob;
       },
       findExistingJobForHead: async () => null,
+      findLatestDoneJobByCommitOrPrTitle: async (input) => {
+        const done = [...recorded.jobs.values()]
+          .filter((j) => j.status === "done" && j.owner === input.owner && j.repo === input.repo)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const sha = input.commitSha?.trim().toLowerCase();
+        if (sha && (sha.length === 40 || sha.length === 64) && /^[0-9a-f]+$/.test(sha)) {
+          const match = done.find((j) => j.commitSha.toLowerCase() === sha);
+          if (match) return match;
+        }
+        const prTitle = input.prTitle?.trim();
+        return prTitle ? (done.find((j) => j.prTitle === prTitle) ?? null) : null;
+      },
       updateJobCheckRun: async (jobId, checkRunId) => { patch(jobId, { checkRunId }); },
       markJobCheckRunCompleted: async () => { record("markJobCheckRunCompleted"); },
+      markJobReverted: async (jobId, revertedByPrNumber) => {
+        record("markJobReverted");
+        const existing = recorded.jobs.get(jobId);
+        patch(jobId, {
+          outcome: "reverted",
+          revertedByPrNumber: existing?.revertedByPrNumber ?? revertedByPrNumber,
+          revertedAt: existing?.revertedAt ?? new Date(now.value).toISOString(),
+        });
+      },
       completePreparationStep: async (jobId, fileCount) => {
         record("completePreparationStep");
         patch(jobId, { fileCount });

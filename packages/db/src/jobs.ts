@@ -396,4 +396,6 @@ export {
   updateJobStep,
   getTerminalJobsNeedingCheckRunCompletion,
   supersedeOlderJobs,
+  findLatestDoneJobByCommitOrPrTitle,
+  markJobReverted,
 } from "./jobs-lifecycle";

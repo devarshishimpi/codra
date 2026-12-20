@@ -11,6 +11,7 @@ import {
   completePreparationStep,
   failJob,
   findExistingJobForHead,
+  findLatestDoneJobByCommitOrPrTitle,
   getJobForProcessing,
   getOtherRunningJobsCount,
   heartbeatJobLease,
@@ -18,6 +19,7 @@ import {
   mapJob,
   markJobCheckRunCompleted,
   markJobContinuationQueued,
+  markJobReverted,
   releaseJobLease,
   resetJobContinuationCount,
   setJobPullRequestMeta,
@@ -91,10 +93,14 @@ export function makeJobStore(env: DbEnv): JobStore {
       setJobPullRequestMeta(env, jobId, meta),
     insertJob: (input) => insertJob(env, input),
     findExistingJobForHead: (input) => findExistingJobForHead(env, input),
+    findLatestDoneJobByCommitOrPrTitle: (input) =>
+      findLatestDoneJobByCommitOrPrTitle(env, input),
 
     updateJobCheckRun: (jobId, checkRunId) =>
       updateJobCheckRun(env, jobId, checkRunId),
     markJobCheckRunCompleted: (jobId) => markJobCheckRunCompleted(env, jobId),
+    markJobReverted: (jobId, revertedByPrNumber) =>
+      markJobReverted(env, jobId, revertedByPrNumber),
     completePreparationStep: (jobId, fileCount) =>
       completePreparationStep(env, jobId, fileCount),
     updateJobStep: (jobId, stepName, update) =>

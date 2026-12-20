@@ -59,6 +59,9 @@ export type JobRow = {
   summary_model: string | null;
   overall_confidence_score: number | null;
   steps: JobStep[] | string | null;
+  outcome: string | null;
+  reverted_by_pr_number: number | null;
+  reverted_at: string | null;
 };
 
 type JobStep = {
@@ -153,5 +156,8 @@ export function mapJob(row: JobRow) {
     retryOfJobId: row.retry_of_job_id,
     reviewRound: row.review_round ?? 1,
     workflowInstanceId: row.workflow_instance_id,
+    outcome: row.outcome ?? null,
+    revertedByPrNumber: row.reverted_by_pr_number ?? null,
+    revertedAt: row.reverted_at ?? null,
   });
 }

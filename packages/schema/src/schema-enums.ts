@@ -24,3 +24,4 @@ export const llmApiFormats = [
   "cloudflare-workers-ai",
   "vertex",
 ] as const;
+export const jobOutcomes = ["reverted"] as const;
