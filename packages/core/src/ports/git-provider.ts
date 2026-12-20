@@ -68,7 +68,11 @@ export interface ReviewGitProvider {
       body: string;
       comments: ReviewComment[];
     },
-  ): Promise<{ id: number; postedIndices?: number[] }>;
+  ): Promise<{
+    id: number;
+    postedIndices?: number[];
+    threadNodeIds?: Record<number, string>;
+  }>;
   findBotReviewForCommit(
     owner: string,
     repo: string,

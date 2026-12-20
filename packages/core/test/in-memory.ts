@@ -13,6 +13,7 @@ import type {
   ReviewRuntime,
 } from "../src/ports";
 import {
+  createInMemoryThreadStore,
   createMockFormatter,
   createMockGitHub,
   createMockModel,
@@ -108,6 +109,7 @@ export function createInMemoryRuntime(
     telemetry: [],
   };
   const record = (name: string) => recorded.calls.push(name);
+  const threadStore = createInMemoryThreadStore(recorded.jobs);
 
   const now = { value: 1_700_000_000_000 };
 
@@ -300,6 +302,7 @@ export function createInMemoryRuntime(
           withheld_counts: input.withheldCounts ?? {},
           batch_size: 1,
         });
+        threadStore.trackComments(jobId, input.filePath, input.parsedComments);
       },
       recordRetryableFileReviewFailure: async (_jobId, input) => {
         record(`transientFailure:${input.filePath}`);
@@ -337,6 +340,7 @@ export function createInMemoryRuntime(
             error_msg: input.errorMessage,
             batch_size: input.batchSize,
           });
+          threadStore.trackComments(jobId, input.filePath, input.parsedComments);
         }
       },
       bulkRecordRetryableFileReviewFailures: async (_jobId, inputs) =>
@@ -357,9 +361,16 @@ export function createInMemoryRuntime(
       },
 
       getSuppressedFindings: async () => [],
-      markCommentsPosted: async (_jobId, fingerprints) => {
+      markCommentsPosted: async (jobId, fingerprints) => {
         record(`markCommentsPosted:${fingerprints.length}`);
+        threadStore.markPosted(jobId, fingerprints);
       },
+      setCommentThreadNodeIds: async (jobId, byFingerprint) => {
+        record(`setCommentThreadNodeIds:${byFingerprint.size}`);
+        threadStore.setThreadNodeIds(jobId, byFingerprint);
+      },
+      getPostedThreadsForPullRequest: async (jobId) =>
+        threadStore.getPostedThreadsForPullRequest(jobId),
       markCommentDispositions: async (_jobId, byFingerprint) => {
         record(`markDispositions:${byFingerprint.size}`);
       },

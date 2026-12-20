@@ -31,7 +31,16 @@ export function makeGitHubServiceMock(overrides: Record<string, unknown> = {}) {
     async updateCheckRun() {
       return {};
     }
-    async createReview() {
+    async createReview(
+      _owner?: string,
+      _repo?: string,
+      _prNumber?: number,
+      _params?: unknown,
+    ): Promise<{
+      id: number;
+      postedIndices?: number[];
+      threadNodeIds?: Record<number, string>;
+    }> {
       return { id: 456 };
     }
     async findBotReviewForCommit() {

@@ -9,11 +9,14 @@ import {
   reviewCommentsAggregate,
 } from "./review-comment-sql";
 import {
+  type PostedThread,
   type SuppressedFinding,
+  getPostedThreadsForPullRequest,
   getSuppressedFindings,
   getFindingLabelTarget,
   markCommentsPosted,
   markCommentDispositions,
+  setCommentThreadNodeIds,
 } from "./file-reviews-findings";
 import {
   type BulkFileReviewInput,
@@ -24,11 +27,14 @@ import {
 } from "./file-reviews-bulk";
 
 export {
+  type PostedThread,
   type SuppressedFinding,
+  getPostedThreadsForPullRequest,
   getSuppressedFindings,
   getFindingLabelTarget,
   markCommentsPosted,
   markCommentDispositions,
+  setCommentThreadNodeIds,
 };
 
 // Multi-file writers live in their own module (max-lines); callers still import them from here.

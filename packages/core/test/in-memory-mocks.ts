@@ -2,6 +2,7 @@ import type { ParsedReviewComment } from "@codraoss/schema";
 import type { WebhookEventName, WebhookPayload } from "@codraoss/schema/webhook";
 import type {
   PersistedReviewJob,
+  PostedThread,
   ReviewFormatter,
   ReviewGitProvider,
   ReviewModel,
@@ -29,7 +30,7 @@ export function findingsFor(
   model: ModelBehaviour,
   path: string,
 ): ParsedReviewComment[] {
-  return (model.findingsByPath?.[path] ?? []).map((finding) => ({
+  return (model.findingsByPath?.[path] ?? []).map((finding, index) => ({
     path,
     line: finding.line,
     title: finding.title,
@@ -37,6 +38,7 @@ export function findingsFor(
     severity: "P1" as const,
     confidenceScore: 90,
     evidence: finding.evidence,
+    fingerprint: `fp-${path}-${finding.line}-${index}`,
   })) as ParsedReviewComment[];
 }
 
@@ -82,9 +84,14 @@ export function createMockGitHub(params: {
           body: c.body,
         })),
       });
+      const postedIndices = p.comments.map((_c, index) => index);
+      const threadNodeIds = Object.fromEntries(
+        postedIndices.map((index) => [index, `PRRT_mock_${index}`]),
+      );
       return {
         id: 999,
-        postedIndices: p.comments.map((_c, index) => index),
+        postedIndices,
+        ...(postedIndices.length > 0 ? { threadNodeIds } : {}),
       };
     },
     findBotReviewForCommit: async () => null,
@@ -264,4 +271,115 @@ export function defaultTestNormalizePayload(
   }
 
   return null;
+}
+
+type TrackedComment = {
+  comment: ParsedReviewComment;
+  posted: boolean;
+  threadNodeId: string | null;
+};
+
+export function createInMemoryThreadStore(
+  jobs: Map<string, PersistedReviewJob>,
+) {
+  const byJob = new Map<string, Map<string, TrackedComment[]>>();
+
+  const trackComments = (
+    jobId: string,
+    filePath: string,
+    comments: ParsedReviewComment[],
+  ) => {
+    let byPath = byJob.get(jobId);
+    if (!byPath) {
+      byPath = new Map();
+      byJob.set(jobId, byPath);
+    }
+    byPath.set(
+      filePath,
+      comments.map((comment) => ({
+        comment,
+        posted: false,
+        threadNodeId: null,
+      })),
+    );
+  };
+
+  const markPosted = (jobId: string, fingerprints: string[]) => {
+    if (fingerprints.length === 0) return;
+    const wanted = new Set(fingerprints);
+    const byPath = byJob.get(jobId);
+    if (!byPath) return;
+    for (const entries of byPath.values()) {
+      for (const entry of entries) {
+        if (entry.comment.fingerprint && wanted.has(entry.comment.fingerprint)) {
+          entry.posted = true;
+        }
+      }
+    }
+  };
+
+  const setThreadNodeIds = (
+    jobId: string,
+    byFingerprint: Map<string, string>,
+  ) => {
+    if (byFingerprint.size === 0) return;
+    const byPath = byJob.get(jobId);
+    if (!byPath) return;
+    for (const entries of byPath.values()) {
+      for (const entry of entries) {
+        const fp = entry.comment.fingerprint;
+        if (entry.posted && fp && byFingerprint.has(fp)) {
+          entry.threadNodeId = byFingerprint.get(fp)!;
+        }
+      }
+    }
+  };
+
+  const getPostedThreadsForPullRequest = (jobId: string): PostedThread[] => {
+    const me = jobs.get(jobId);
+    if (!me) return [];
+    const seen = new Set<string>();
+    const results: PostedThread[] = [];
+    const matchingJobs = [...jobs.entries()]
+      .filter(
+        ([otherJobId, otherJob]) =>
+          otherJobId !== jobId &&
+          otherJob.owner === me.owner &&
+          otherJob.repo === me.repo &&
+          otherJob.prNumber === me.prNumber,
+      )
+      .sort((a, b) => b[1].createdAt.localeCompare(a[1].createdAt));
+
+    for (const [otherJobId] of matchingJobs) {
+      const byPath = byJob.get(otherJobId);
+      if (!byPath) continue;
+      for (const entries of byPath.values()) {
+        for (const entry of entries) {
+          if (!entry.posted || !entry.threadNodeId || seen.has(entry.threadNodeId)) {
+            continue;
+          }
+          seen.add(entry.threadNodeId);
+          results.push({
+            github_thread_node_id: entry.threadNodeId,
+            path: entry.comment.path,
+            line: entry.comment.line ?? null,
+            fingerprint: entry.comment.fingerprint ?? null,
+            fingerprint_v2: entry.comment.fingerprintV2 ?? null,
+            anchor_hash: entry.comment.anchorHash ?? null,
+            title: entry.comment.title,
+          });
+        }
+      }
+    }
+    return results.sort((a, b) =>
+      a.github_thread_node_id.localeCompare(b.github_thread_node_id),
+    );
+  };
+
+  return {
+    trackComments,
+    markPosted,
+    setThreadNodeIds,
+    getPostedThreadsForPullRequest,
+  };
 }

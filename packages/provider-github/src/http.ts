@@ -1,4 +1,5 @@
 import { logger } from "@codraoss/core/logger";
+import { withTimeout } from "@codraoss/core/timeout";
 
 const ALLOWED_ERROR_HEADERS = [
   "retry-after",
@@ -256,6 +257,75 @@ export function repoApiPath(owner: string, repo: string) {
   return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 }
 
+export type GraphQLRequestOptions = {
+  retry?: number | RetryOptions;
+  allowPartialData?: boolean;
+};
+
+export async function executeGraphQL<T>(params: {
+  getToken: () => Promise<string>;
+  userAgent: string;
+  timeoutMs: number;
+  tracker?: { incrementSubrequests(count?: number): void };
+  query: string;
+  variables: Record<string, unknown>;
+  options?: GraphQLRequestOptions;
+}): Promise<T> {
+  return withRetry(
+    "graphql",
+    async () => {
+      const token = await params.getToken();
+
+      if (params.tracker) params.tracker.incrementSubrequests(1);
+      const response = await withTimeout(
+        "GitHub GraphQL",
+        params.timeoutMs,
+        (signal) =>
+          fetch("https://api.github.com/graphql", {
+            method: "POST",
+            signal,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "User-Agent": params.userAgent,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              query: params.query,
+              variables: params.variables,
+            }),
+          }),
+      );
+
+      await assertResponseOk(response, "/graphql", "GitHub GraphQL request");
+
+      const payload = (await response.json()) as {
+        data?: T;
+        errors?: Array<{ message: string }>;
+      };
+      if (payload.errors?.length) {
+        if (
+          params.options?.allowPartialData &&
+          payload.data !== undefined &&
+          payload.data !== null
+        ) {
+          logger.warn("GitHub GraphQL returned partial errors", {
+            error: payload.errors[0].message,
+          });
+          return payload.data;
+        }
+        throw new GitHubError(
+          422,
+          JSON.stringify(payload.errors),
+          "/graphql",
+          `GitHub GraphQL error: ${payload.errors[0].message}`,
+        );
+      }
+      return payload.data as T;
+    },
+    params.options?.retry,
+  );
+}
+
 // The authenticated-request surface the extracted diff-fetch and review-post helpers need.
 // An implementation detail of GitHubClient, NOT new public API: `request`/`requestAndCheck` stay private on the class, which hands one of these to the free functions.
 export type GitHubRequestContext = {
@@ -265,4 +335,9 @@ export type GitHubRequestContext = {
     init?: RequestInit,
     accept?: string,
   ): Promise<Response>;
+  graphql?<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    options?: GraphQLRequestOptions,
+  ): Promise<T>;
 };

@@ -6,10 +6,12 @@ import {
   bulkRecordRetryableFileReviewFailures,
   bulkUpsertFileReviews,
   getFileReviewsForJobs,
+  getPostedThreadsForPullRequest,
   getSuppressedFindings,
   markCommentDispositions,
   markCommentsPosted,
   recordRetryableFileReviewFailure,
+  setCommentThreadNodeIds,
   upsertFileReview,
 } from "../file-reviews";
 
@@ -31,6 +33,10 @@ export function makeFileReviewStore(env: DbEnv): FileReviewStore {
     getSuppressedFindings: (jobId) => getSuppressedFindings(env, jobId),
     markCommentsPosted: (jobId, fingerprints) =>
       markCommentsPosted(env, jobId, fingerprints),
+    setCommentThreadNodeIds: (jobId, byFingerprint) =>
+      setCommentThreadNodeIds(env, jobId, byFingerprint),
+    getPostedThreadsForPullRequest: (jobId) =>
+      getPostedThreadsForPullRequest(env, jobId),
     markCommentDispositions: (jobId, byFingerprint) =>
       markCommentDispositions(env, jobId, byFingerprint),
   };
