@@ -38,6 +38,16 @@ export type SuppressedFinding = {
   anchored: boolean;
 };
 
+export type PostedThread = {
+  github_thread_node_id: string;
+  path: string;
+  line: number | null;
+  fingerprint: string | null;
+  fingerprint_v2: string | null;
+  anchor_hash: string | null;
+  title: string;
+};
+
 export type BulkFileReviewInput = {
   filePath: string;
   fileStatus: "pending" | "done" | "skipped" | "failed";
@@ -141,6 +151,11 @@ export interface FileReviewStore {
 
   getSuppressedFindings(jobId: string): Promise<SuppressedFinding[]>;
   markCommentsPosted(jobId: string, fingerprints: string[]): Promise<void>;
+  setCommentThreadNodeIds(
+    jobId: string,
+    byFingerprint: Map<string, string>,
+  ): Promise<void>;
+  getPostedThreadsForPullRequest(jobId: string): Promise<PostedThread[]>;
   markCommentDispositions(
     jobId: string,
     byFingerprint: Map<

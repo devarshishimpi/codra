@@ -79,7 +79,11 @@ export class GitHubService {
       body: string;
       comments: ReviewComment[];
     },
-  ) {
+  ): Promise<{
+    id: number;
+    postedIndices: number[];
+    threadNodeIds?: Record<number, string>;
+  }> {
     return this.client.createReview(owner, repo, prNumber, params);
   }
 

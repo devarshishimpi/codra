@@ -21,6 +21,7 @@ import { FRESH_INVOCATION_YIELD_SECONDS } from "../constants";
 import { sendReviewTelemetry } from "./telemetry";
 import { applyFindingGates } from "./gate-pipeline";
 import { applyConvergenceSummaryNote } from "./convergence";
+import { recordPostedReviewOutcomes } from "./finalize-outcomes";
 
 /**
  * Why a completed review is less than the whole pull request, for the job record the dashboard reads.
@@ -266,8 +267,11 @@ export async function runFinalizePhase(
       (step.status === "running" || step.status === "done"),
   );
   await env.jobs.updateJobStep(job.id, "Completing", { status: "running" });
-  const existingReview: { id: number; postedIndices?: number[] } | null =
-    finalizeRetriedPastPost
+  const existingReview: {
+    id: number;
+    postedIndices?: number[];
+    threadNodeIds?: Record<number, string>;
+  } | null = finalizeRetriedPastPost
       ? await github.findBotReviewForCommit(
           job.owner,
           job.repo,
@@ -291,12 +295,14 @@ export async function runFinalizePhase(
       })),
     }));
 
-  if (review.postedIndices && review.postedIndices.length > 0) {
-    const postedFingerprints = review.postedIndices
-      .map((index) => finalComments[index]?.fingerprint)
-      .filter((fingerprint): fingerprint is string => Boolean(fingerprint));
-    await env.fileReviews.markCommentsPosted(job.id, postedFingerprints);
-  }
+  await recordPostedReviewOutcomes({
+    env,
+    jobId: job.id,
+    review,
+    finalComments,
+    dispositions,
+    verifyReasons,
+  });
 
   // A clean pass also gets a thumbs-up on the pull request's opening post, so the author sees the
   // outcome without opening the review. Best-effort: reacting is decoration, and losing it must never
@@ -311,28 +317,6 @@ export async function runFinalizePhase(
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  try {
-    const withReasons = new Map<
-      string,
-      { disposition: string | null; reason: string | null }
-    >();
-    for (const fingerprint of new Set([
-      ...dispositions.keys(),
-      ...verifyReasons.keys(),
-    ])) {
-      withReasons.set(fingerprint, {
-        disposition: dispositions.get(fingerprint) ?? null,
-        reason: verifyReasons.get(fingerprint) ?? null,
-      });
-    }
-    await env.fileReviews.markCommentDispositions(job.id, withReasons);
-  } catch (error) {
-    logger.warn("Could not record finding dispositions", {
-      jobId: job.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
   }
 
   const fileInputTokens = reviews.reduce(

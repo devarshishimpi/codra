@@ -265,4 +265,5 @@ export type GitHubRequestContext = {
     init?: RequestInit,
     accept?: string,
   ): Promise<Response>;
+  graphql?<T>(query: string, variables: Record<string, unknown>): Promise<T>;
 };

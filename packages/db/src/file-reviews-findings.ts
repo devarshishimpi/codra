@@ -1,8 +1,8 @@
 import type { DbEnv } from "./env";
-import type { SuppressedFinding } from "@codraoss/core/ports";
+import type { PostedThread, SuppressedFinding } from "@codraoss/core/ports";
 import { queryRows } from "./client";
 
-export type { SuppressedFinding } from "@codraoss/core/ports";
+export type { PostedThread, SuppressedFinding } from "@codraoss/core/ports";
 
 // Findings already posted on an EARLIER commit with the anchored line unchanged, or rejected by a human anywhere in this repository.
 // `j.commit_sha <> me.commit_sha` is load-bearing: retries and mention-triggered re-reviews reuse the SAME head commit.
@@ -93,6 +93,63 @@ export async function markCommentsPosted(
         AND rc.fingerprint = ANY($2::text[])
     `,
     [jobId, fingerprints],
+  );
+}
+
+// Persists GitHub GraphQL pullRequestThread IDs for comments already marked posted on this job.
+export async function setCommentThreadNodeIds(
+  env: DbEnv,
+  jobId: string,
+  byFingerprint: Map<string, string>,
+): Promise<void> {
+  if (byFingerprint.size === 0) return;
+  const fingerprints = [...byFingerprint.keys()];
+  const threadNodeIds = fingerprints.map((fp) => byFingerprint.get(fp)!);
+  await queryRows(
+    env,
+    `
+      UPDATE review_comments rc
+      SET github_thread_node_id = t.thread_node_id
+      FROM file_reviews fr,
+           UNNEST($2::text[], $3::text[]) AS t(fingerprint, thread_node_id)
+      WHERE fr.id = rc.file_review_id
+        AND fr.job_id = $1::uuid
+        AND rc.fingerprint = t.fingerprint
+        AND rc.posted
+    `,
+    [jobId, fingerprints, threadNodeIds],
+  );
+}
+
+// Posted inline threads from earlier jobs on the same PR, for downstream thread follow-up/resolution.
+export async function getPostedThreadsForPullRequest(
+  env: DbEnv,
+  jobId: string,
+): Promise<PostedThread[]> {
+  return queryRows<PostedThread>(
+    env,
+    `
+      WITH me AS (
+        SELECT repository_id, pr_number FROM jobs WHERE id = $1::uuid
+      )
+      SELECT DISTINCT ON (rc.github_thread_node_id)
+        rc.github_thread_node_id,
+        rc.path,
+        rc.line,
+        rc.fingerprint,
+        rc.fingerprint_v2,
+        rc.anchor_hash,
+        rc.title
+      FROM me
+      JOIN jobs            j  ON j.repository_id = me.repository_id AND j.pr_number = me.pr_number
+      JOIN file_reviews    fr ON fr.job_id = j.id
+      JOIN review_comments rc ON rc.file_review_id = fr.id
+      WHERE j.id <> $1::uuid
+        AND rc.posted
+        AND rc.github_thread_node_id IS NOT NULL
+      ORDER BY rc.github_thread_node_id, j.created_at DESC, rc.id ASC
+    `,
+    [jobId],
   );
 }
 

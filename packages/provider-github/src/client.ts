@@ -174,6 +174,8 @@ export class GitHubClient {
       request: (path, init, accept) => this.request(path, init, accept),
       requestAndCheck: (path, init, accept) =>
         this.requestAndCheck(path, init, accept),
+      graphql: <T>(query: string, variables: Record<string, unknown>) =>
+        this.graphql<T>(query, variables),
     };
   }
 

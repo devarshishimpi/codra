@@ -15,6 +15,7 @@ export type {
   BulkFileReviewInput,
   FileReviewRow,
   FileReviewStore,
+  PostedThread,
   SuppressedFinding,
 } from "./file-reviews";
 export type {
