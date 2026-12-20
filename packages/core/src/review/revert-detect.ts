@@ -8,6 +8,62 @@ export type RevertDetection = {
 const REVERT_TITLE_PATTERN = /^Revert\s+"(.+)"$/i;
 const REVERT_BODY_COMMIT_PATTERN = /\bThis reverts commit\s+([0-9a-f]{7,40})\b/i;
 
+/** Strip inline CommonMark backtick code spans in O(n) without polynomial regex backtracking. */
+function stripInlineCodeSpans(line: string): string {
+  const firstTick = line.indexOf("`");
+  if (firstTick === -1) return line;
+
+  const runs: Array<{ start: number; end: number; len: number }> = [];
+  const runsByLen = new Map<number, number[]>();
+  let idx = firstTick;
+  while (idx < line.length) {
+    if (line.charCodeAt(idx) !== 96) {
+      idx = line.indexOf("`", idx + 1);
+      if (idx === -1) break;
+      continue;
+    }
+    let end = idx + 1;
+    while (end < line.length && line.charCodeAt(end) === 96) end += 1;
+    const len = end - idx;
+    const runIdx = runs.length;
+    runs.push({ start: idx, end, len });
+    const list = runsByLen.get(len);
+    if (list) list.push(runIdx);
+    else runsByLen.set(len, [runIdx]);
+    idx = end;
+  }
+
+  const cursorByLen = new Map<number, number>();
+  const out: string[] = [];
+  let textPos = 0;
+
+  for (let r = 0; r < runs.length; r += 1) {
+    const run = runs[r];
+    out.push(line.slice(textPos, run.start));
+
+    const indices = runsByLen.get(run.len)!;
+    let cursor = cursorByLen.get(run.len) ?? 0;
+    while (cursor < indices.length && indices[cursor] <= r) {
+      cursor += 1;
+    }
+    cursorByLen.set(run.len, cursor);
+
+    if (cursor < indices.length) {
+      const closeIdx = indices[cursor];
+      cursorByLen.set(run.len, cursor + 1);
+      out.push(" ");
+      textPos = runs[closeIdx].end;
+      r = closeIdx;
+    } else {
+      out.push(line.slice(run.start, run.end));
+      textPos = run.end;
+    }
+  }
+
+  out.push(line.slice(textPos));
+  return out.join("");
+}
+
 function stripMarkdownCode(body: string): string {
   const lines = body.split(/\r?\n/);
   const kept: string[] = [];
@@ -28,7 +84,7 @@ function stripMarkdownCode(body: string): string {
           continue;
         }
       }
-      kept.push(line.replace(/(`+)[^\n]*?\1/g, " "));
+      kept.push(stripInlineCodeSpans(line));
     } else {
       const closeMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
       if (
