@@ -102,7 +102,21 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
 | `model.fallbacks` | Ordered fallback model IDs tried if the primary fails. |
 | `model.size_overrides` | Model chains selected when total PR line count is under a configured threshold. |
 
-For a practical walkthrough of repository-specific review rules, see [AI code review tools for repo conventions](/blog/ai-code-review-custom-rules-repo-conventions). Codra's `review.custom_rules` are entered in the dashboard; repository files such as `AGENTS.md` and `CONTRIBUTING.md` are not read as rule sources today.
+For a practical walkthrough of repository-specific review rules, see [AI code review tools for repo conventions](/blog/ai-code-review-custom-rules-repo-conventions). Dashboard `review.custom_rules` are stored in PostgreSQL; for in-repo instructions, Codra supports discovering `AGENTS.md` and `CODRA.md` files (other files such as `CONTRIBUTING.md` are not read).
+
+### Repository Guidance Files (`AGENTS.md` and `CODRA.md`)
+
+Codra includes a folder-scoped repository guidance loader (`loadRepoGuidance`) for `AGENTS.md` and `CODRA.md` files in the repository tree (prompt integration is wired separately).
+
+- **Supported file names**: `AGENTS.md` and `CODRA.md`, checked at each directory level from the repository root down to each changed file's folder.
+- **Folder scoping rules**:
+  - Guidance at the repository root (`AGENTS.md`, `CODRA.md`) applies to every changed file.
+  - Guidance in a subfolder (for example `packages/core/CODRA.md`) applies to changed files in that folder and all nested descendants (such as `packages/core/src/review/guidance.ts`), while excluding sibling directories (such as `packages/api/` or `packages/core-extra/`).
+  - For each changed file, all matching parent/root guidance is included together with more specific subfolder guidance in root-to-child order.
+- **Size limits and error handling**:
+  - **Per-file limit**: `8,000` characters per guidance file. Files exceeding this limit are skipped as oversized.
+  - **Total budget**: `16,000` characters across all loaded guidance files for a review, evaluated from shallowest (root) to deepest directories so broad repository rules are preserved first.
+  - Missing, empty/whitespace-only, oversized, binary, or unreadable files are skipped gracefully without failing the review.
 
 <h2 id="model-routing">Model Routing</h2>
 
