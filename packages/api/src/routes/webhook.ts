@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { detectRevert } from "@codraoss/core";
 import {
   isFeedbackGitHubWebhookEvent,
   type FeedbackWebhookPayload,
   type GitHubReviewCommentPayload,
   type GitHubWebhookPayload,
 } from "@codraoss/schema/github";
+import type { ChangeRequestWebhookPayload } from "@codraoss/schema/webhook";
 import type { ApiEnv } from "../ports";
 import { jsonError } from "../http";
 
@@ -131,6 +133,52 @@ function extractRepoIdentity(payload: Record<string, unknown>): {
   return { owner, repo };
 }
 
+// Best-effort: failures here must never fail webhook acknowledgement.
+async function trackMergedRevert(
+  c: Context<ApiEnv>,
+  input: {
+    owner: string;
+    repo: string;
+    repositoryId: number | null;
+    prNumber: number;
+    prTitle: string | null | undefined;
+    prBody: string | null | undefined;
+  },
+): Promise<void> {
+  const revert = detectRevert(input.prTitle, input.prBody);
+  if (!revert) return;
+
+  try {
+    const jobsRepo = c.env.deps.repositories.jobs;
+    const originalJob = await jobsRepo.findLatestDoneJobByCommitOrPrTitle(
+      c.env as any,
+      {
+        ...(input.repositoryId != null
+          ? { repositoryId: input.repositoryId }
+          : {}),
+        owner: input.owner,
+        repo: input.repo,
+        commitSha: revert.revertedCommitSha,
+        prTitle: revert.revertedPrTitle,
+      },
+    );
+    if (!originalJob) return;
+
+    await jobsRepo.markJobReverted(
+      c.env as any,
+      originalJob.id,
+      input.prNumber,
+    );
+  } catch (error) {
+    c.env.deps.platform.logger.warn("Could not record revert outcome", {
+      owner: input.owner,
+      repo: input.repo,
+      prNumber: input.prNumber,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function handleGitHubWebhook(c: Context<ApiEnv>) {
   const eventName = c.req.header("x-github-event");
   const deliveryId = c.req.header("x-github-delivery");
@@ -224,6 +272,24 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
       { ok: true, ignored: true, reason: "repository_disabled" },
       202,
     );
+  }
+
+  if (normalized.eventName === "change_request") {
+    const changeRequestPayload =
+      normalized.payload as ChangeRequestWebhookPayload;
+    if (
+      changeRequestPayload.action === "closed" &&
+      changeRequestPayload.changeRequest?.merged === true
+    ) {
+      await trackMergedRevert(c, {
+        owner,
+        repo,
+        repositoryId: delivery.repositoryId,
+        prNumber: changeRequestPayload.changeRequest.number,
+        prTitle: changeRequestPayload.changeRequest.title,
+        prBody: changeRequestPayload.changeRequest.body,
+      });
+    }
   }
 
   const extracted = c.env.deps.webhook.extractReviewRequest({

@@ -53,6 +53,7 @@ export function normalizeGitHubWebhook(
             },
             draft: Boolean(prPayload.pull_request.draft),
             body: prPayload.pull_request.body ?? null,
+            merged: Boolean(prPayload.pull_request.merged),
           },
         },
       };

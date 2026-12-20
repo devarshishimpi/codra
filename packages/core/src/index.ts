@@ -7,6 +7,8 @@ export {
   failJobAndCheckRun,
   extractReviewRequest,
   type ReviewRequest,
+  detectRevert,
+  type RevertDetection,
   getDiffFiles,
   getIncrementalDiffFiles,
   getOrFetchRawDiffForCompletedJob,

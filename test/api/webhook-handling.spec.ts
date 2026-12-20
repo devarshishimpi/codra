@@ -1,4 +1,5 @@
 import { createApiRouter } from "@codraoss/api";
+import { completeJob, getJob, insertJob } from "@codraoss/db/jobs";
 import { createMockPRWebhook, createTestEnv, uniqueName } from "../helpers";
 
 import { signPayload } from "../mocks/fixtures";
@@ -350,5 +351,59 @@ describe("Webhook Handling Suite", () => {
     expect(queue.sent[0].payload).toBeUndefined();
     expect(queue.sent[0].eventName).toBe("comment");
     expect(queue.sent[0].deliveryId).toBeDefined();
+  });
+
+  async function deliverRevertCloseWebhook(
+    repoName: string,
+    originalPrTitle: string,
+    originalCommitSha: string,
+    revertPrNumber: number,
+    merged: boolean,
+  ) {
+    const job = await insertJob(env, {
+      installationId: "12345", owner: "test-owner", repo: repoName, prNumber: revertPrNumber - 1,
+      prTitle: originalPrTitle, prAuthor: "dev-author", commitSha: originalCommitSha,
+      baseSha: "f".repeat(40), trigger: "auto", headRef: "feature", baseRef: "main",
+    });
+    await completeJob(env, job.id, {
+      verdict: "approve", fileCount: 1, commentCount: 0, totalInputTokens: 10, totalOutputTokens: 5,
+      summaryMarkdown: "LGTM", reviewId: null, summaryModel: "test-model",
+    });
+    const body = JSON.stringify(createMockPRWebhook({
+      action: "closed",
+      repository: { name: repoName, owner: { login: "test-owner" } },
+      pull_request: {
+        number: revertPrNumber, title: `Revert "${originalPrTitle}"`,
+        body: `This reverts commit ${originalCommitSha}.`, user: { login: "dev-author" },
+        head: { sha: "a".repeat(40), ref: "revert-pr" }, base: { sha: "b".repeat(40), ref: "main" },
+        draft: false, merged,
+      },
+    }));
+    const response = await app.request("http://codra.test/webhook", {
+      method: "POST",
+      headers: {
+        "x-github-event": "pull_request",
+        "x-github-delivery": uniqueName("revert-close"),
+        "x-hub-signature-256": await signPayload(env.GITHUB_APP_WEBHOOK_SECRET, body),
+        "content-type": "application/json",
+      },
+      body,
+    }, env);
+    expect(response.status).toBe(202);
+    return getJob(env, job.id);
+  }
+
+  it("marks a matching done job reverted on merged revert PR and ignores unmerged close", async () => {
+    const reverted = await deliverRevertCloseWebhook(
+      uniqueName("repo-revert-merged"), "Add feature X", "e".repeat(40), 11, true,
+    );
+    expect(reverted?.outcome).toBe("reverted");
+    expect(reverted?.reverted_by_pr_number).toBe(11);
+
+    const unmerged = await deliverRevertCloseWebhook(
+      uniqueName("repo-revert-unmerged"), "Add feature Y", "c".repeat(40), 21, false,
+    );
+    expect(unmerged?.outcome).toBeNull();
+    expect(unmerged?.reverted_by_pr_number).toBeNull();
   });
 });
