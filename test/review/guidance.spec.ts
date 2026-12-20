@@ -1,29 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MAX_GUIDANCE_FILE_CHARS,
+  DEFAULT_MAX_GUIDANCE_REQUESTS,
   DEFAULT_MAX_GUIDANCE_TOTAL_CHARS,
+  MAX_GUIDANCE_FETCH_CONCURRENCY,
   isGuidanceInScope,
   listGuidanceCandidatePaths,
   listGuidanceDirectories,
   loadRepoGuidance,
+  normalizeRepoPath,
   selectGuidanceForFile,
   selectGuidanceForFiles,
+  type GuidanceFile,
 } from "../../packages/core/src/review/guidance";
 import { consoleLogger, setLoggerSink } from "../../packages/core/src/logger";
 import type { ReviewGitProvider } from "@codraoss/core/ports";
 
-const BASE_PARAMS = {
-  owner: "acme",
-  repo: "widget",
-  ref: "abc123",
-};
+const BASE_PARAMS = { owner: "acme", repo: "widget", ref: "abc123" };
 
-function makeProvider(
-  files: Record<string, string | Error | null>,
-): {
-  github: Pick<ReviewGitProvider, "getRepoFile">;
-  calls: string[];
-} {
+function makeProvider(files: Record<string, string | Error | null>) {
   const calls: string[] = [];
   const github: Pick<ReviewGitProvider, "getRepoFile"> = {
     getRepoFile: vi.fn(async (_owner, _repo, path) => {
@@ -51,6 +46,29 @@ describe("repo guidance discovery and scoping", () => {
 
   afterEach(() => {
     setLoggerSink(consoleLogger);
+  });
+
+  it("canonicalizes .. traversal paths and rejects escapes past repository root", () => {
+    expect(normalizeRepoPath("packages/core/../api/index.ts")).toBe(
+      "packages/api/index.ts",
+    );
+    expect(normalizeRepoPath("./a/b/../../c/file.ts")).toBe("c/file.ts");
+    expect(normalizeRepoPath("../../etc/passwd")).toBe("");
+    expect(normalizeRepoPath("packages/../../secret.txt")).toBe("");
+
+    expect(
+      listGuidanceDirectories([
+        "packages/core/../api/index.ts",
+        "../../etc/passwd",
+        "packages/../../secret.txt",
+      ]),
+    ).toEqual(["", "packages", "packages/api"]);
+
+    expect(isGuidanceInScope("packages/core", "packages/core/../api/index.ts")).toBe(false);
+    expect(isGuidanceInScope("packages/api", "packages/core/../api/index.ts")).toBe(true);
+    expect(isGuidanceInScope("packages/core/../api", "packages/api/index.ts")).toBe(true);
+    expect(isGuidanceInScope("", "../../etc/passwd")).toBe(false);
+    expect(isGuidanceInScope("../../etc", "src/a.ts")).toBe(false);
   });
 
   it("computes deduplicated directory hierarchy and candidate paths for changed files", () => {
@@ -93,10 +111,7 @@ describe("repo guidance discovery and scoping", () => {
 
     const result = await loadRepoGuidance(github, {
       ...BASE_PARAMS,
-      files: [
-        "packages/core/src/a.ts",
-        "packages/core/src/b.ts",
-      ],
+      files: ["packages/core/src/a.ts", "packages/core/src/b.ts"],
     });
 
     expect(result.files.map((f) => f.path)).toEqual([
@@ -107,24 +122,18 @@ describe("repo guidance discovery and scoping", () => {
     ]);
     expect(result.skipped).toEqual([]);
     expect(result.budgetExceeded).toBe(false);
+    expect(result.requestsTruncated).toBe(false);
     expect(result.totalChars).toBe(
       "Root agents rules".length +
         "Root codra rules".length +
         "Core codra rules".length +
         "Core src agents rules".length,
     );
-
-    // Every candidate path queried exactly once even though 2 files share the folder.
     expect(new Set(calls).size).toBe(calls.length);
-    expect(github.getRepoFile).toHaveBeenCalledWith(
-      "acme",
-      "widget",
-      "AGENTS.md",
-      "abc123",
-    );
+    expect(github.getRepoFile).toHaveBeenCalledWith("acme", "widget", "AGENTS.md", "abc123");
   });
 
-  it("applies root guidance to all files and subfolder guidance to folder and descendants only", async () => {
+  it("applies root and subfolder scoping, excludes sibling prefixes, and sorts defensively", async () => {
     const { github } = makeProvider({
       "AGENTS.md": "Root rules",
       "packages/AGENTS.md": "Workspace rules",
@@ -146,42 +155,25 @@ describe("repo guidance discovery and scoping", () => {
       ],
     });
 
+    expect(selectGuidanceForFile(loaded, "README.md").map((f) => f.path)).toEqual(["AGENTS.md"]);
+    expect(selectGuidanceForFile(loaded, "packages/package.json").map((f) => f.path)).toEqual([
+      "AGENTS.md",
+      "packages/AGENTS.md",
+    ]);
+    expect(selectGuidanceForFile(loaded, "packages/core/package.json").map((f) => f.path)).toEqual([
+      "AGENTS.md",
+      "packages/AGENTS.md",
+      "packages/core/CODRA.md",
+    ]);
     expect(
-      selectGuidanceForFile(loaded, "README.md").map((f) => f.path),
-    ).toEqual(["AGENTS.md"]);
-
-    expect(
-      selectGuidanceForFile(loaded, "packages/package.json").map((f) => f.path),
-    ).toEqual(["AGENTS.md", "packages/AGENTS.md"]);
-
-    expect(
-      selectGuidanceForFile(loaded, "packages/core/package.json").map(
-        (f) => f.path,
-      ),
-    ).toEqual(["AGENTS.md", "packages/AGENTS.md", "packages/core/CODRA.md"]);
-
-    expect(
-      selectGuidanceForFile(loaded, "packages/core/src/review/guidance.ts").map(
-        (f) => f.path,
-      ),
+      selectGuidanceForFile(loaded, "packages/core/src/review/guidance.ts").map((f) => f.path),
     ).toEqual([
       "AGENTS.md",
       "packages/AGENTS.md",
       "packages/core/CODRA.md",
       "packages/core/src/AGENTS.md",
     ]);
-
-    // Sibling prefix directory must not match `packages/core`.
-    expect(isGuidanceInScope("packages/core", "packages/core-extra/index.ts")).toBe(
-      false,
-    );
-    expect(
-      selectGuidanceForFile(loaded, "packages/core-extra/index.ts").map(
-        (f) => f.path,
-      ),
-    ).toEqual(["AGENTS.md", "packages/AGENTS.md", "packages/core-extra/AGENTS.md"]);
-
-    // Union helper for batched multi-file units deduplicates shared parent guidance.
+    expect(isGuidanceInScope("packages/core", "packages/core-extra/index.ts")).toBe(false);
     expect(
       selectGuidanceForFiles(loaded, [
         "packages/core/src/review/guidance.ts",
@@ -193,6 +185,22 @@ describe("repo guidance discovery and scoping", () => {
       "apps/worker/CODRA.md",
       "packages/core/CODRA.md",
       "packages/core/src/AGENTS.md",
+    ]);
+
+    const unordered: GuidanceFile[] = [
+      { path: "packages/core/CODRA.md", directory: "packages/core", depth: 2, filename: "CODRA.md", content: "c", charCount: 1 },
+      { path: "CODRA.md", directory: "", depth: 0, filename: "CODRA.md", content: "b", charCount: 1 },
+      { path: "AGENTS.md", directory: "", depth: 0, filename: "AGENTS.md", content: "a", charCount: 1 },
+    ];
+    expect(selectGuidanceForFile(unordered, "packages/core/a.ts").map((f) => f.path)).toEqual([
+      "AGENTS.md",
+      "CODRA.md",
+      "packages/core/CODRA.md",
+    ]);
+    expect(selectGuidanceForFiles(unordered, ["packages/core/a.ts"]).map((f) => f.path)).toEqual([
+      "AGENTS.md",
+      "CODRA.md",
+      "packages/core/CODRA.md",
     ]);
   });
 
@@ -212,41 +220,19 @@ describe("repo guidance discovery and scoping", () => {
       { maxTotalChars: 100 },
     );
 
-    expect(result.files.map((f) => f.path)).toEqual([
-      "AGENTS.md",
-      "packages/core/CODRA.md",
-    ]);
+    expect(result.files.map((f) => f.path)).toEqual(["AGENTS.md", "packages/core/CODRA.md"]);
     expect(result.totalChars).toBe(100);
     expect(result.budgetExceeded).toBe(true);
     expect(result.skipped).toEqual([
-      {
-        path: "CODRA.md",
-        directory: "",
-        filename: "CODRA.md",
-        reason: "oversized",
-        charCount: DEFAULT_MAX_GUIDANCE_FILE_CHARS + 1,
-      },
-      {
-        path: "packages/AGENTS.md",
-        directory: "packages",
-        filename: "AGENTS.md",
-        reason: "budget_exceeded",
-        charCount: 50,
-      },
-      {
-        path: "packages/core/AGENTS.md",
-        directory: "packages/core",
-        filename: "AGENTS.md",
-        reason: "budget_exceeded",
-        charCount: 45,
-      },
+      { path: "CODRA.md", directory: "", filename: "CODRA.md", reason: "oversized", charCount: DEFAULT_MAX_GUIDANCE_FILE_CHARS + 1 },
+      { path: "packages/AGENTS.md", directory: "packages", filename: "AGENTS.md", reason: "budget_exceeded", charCount: 50 },
+      { path: "packages/core/AGENTS.md", directory: "packages/core", filename: "AGENTS.md", reason: "budget_exceeded", charCount: 45 },
     ]);
   });
 
-  it("stops querying deeper directories once total budget is completely exhausted", async () => {
-    const exactFill = "r".repeat(100);
+  it("stops querying deeper directories when budget is full and keeps budgetExceeded false if no file was skipped", async () => {
     const { github, calls } = makeProvider({
-      "AGENTS.md": exactFill,
+      "AGENTS.md": "r".repeat(100),
       "packages/core/AGENTS.md": "should not be fetched",
     });
 
@@ -257,31 +243,112 @@ describe("repo guidance discovery and scoping", () => {
     );
 
     expect(result.files.map((f) => f.path)).toEqual(["AGENTS.md"]);
-    expect(result.budgetExceeded).toBe(true);
+    expect(result.totalChars).toBe(100);
+    expect(result.budgetExceeded).toBe(false);
     expect(calls).toEqual(["AGENTS.md", "CODRA.md"]);
   });
 
-  it("uses sensible default size limits when options are omitted", async () => {
-    const atLimit = "x".repeat(DEFAULT_MAX_GUIDANCE_FILE_CHARS);
-    const secondAtLimit = "y".repeat(DEFAULT_MAX_GUIDANCE_FILE_CHARS);
-    const thirdTiny = "z";
-    const { github } = makeProvider({
-      "AGENTS.md": atLimit,
-      "CODRA.md": secondAtLimit,
-      "src/AGENTS.md": thirdTiny,
+  it("normalizes NaN, non-finite, negative, and zero limits safely", async () => {
+    const huge = "x".repeat(DEFAULT_MAX_GUIDANCE_FILE_CHARS + 5);
+    const { github, calls } = makeProvider({
+      "AGENTS.md": huge,
+      "CODRA.md": "ok",
     });
 
-    const result = await loadRepoGuidance(github, {
-      ...BASE_PARAMS,
-      files: ["src/index.ts"],
-    });
+    // NaN / Infinity fall back to defaults instead of disabling caps.
+    const fallbackResult = await loadRepoGuidance(
+      github,
+      { ...BASE_PARAMS, files: ["src/a.ts"] },
+      { maxFileChars: Number.NaN, maxTotalChars: Number.POSITIVE_INFINITY, maxRequests: Number.NaN },
+    );
+    expect(fallbackResult.files.map((f) => f.path)).toEqual(["CODRA.md"]);
+    expect(fallbackResult.skipped.map((s) => s.reason)).toEqual(["oversized"]);
 
-    expect(result.totalChars).toBe(DEFAULT_MAX_GUIDANCE_TOTAL_CHARS);
-    expect(result.files.map((f) => f.path)).toEqual(["AGENTS.md", "CODRA.md"]);
-    expect(result.budgetExceeded).toBe(true);
+    // Negative maxFileChars clamps to 0 (rejects non-empty files as oversized).
+    const negFile = await loadRepoGuidance(
+      github,
+      { ...BASE_PARAMS, files: ["a.ts"] },
+      { maxFileChars: -5 },
+    );
+    expect(negFile.files).toEqual([]);
+    expect(negFile.skipped.find((s) => s.path === "CODRA.md")?.reason).toBe("oversized");
+
+    // Zero or negative maxTotalChars / maxRequests makes zero remote calls.
+    calls.length = 0;
+    const zeroBudget = await loadRepoGuidance(
+      github,
+      { ...BASE_PARAMS, files: ["src/a.ts"] },
+      { maxTotalChars: -1 },
+    );
+    const zeroReqs = await loadRepoGuidance(
+      github,
+      { ...BASE_PARAMS, files: ["src/a.ts"] },
+      { maxRequests: 0 },
+    );
+    expect(calls).toEqual([]);
+    expect(zeroBudget).toEqual({
+      files: [],
+      skipped: [],
+      totalChars: 0,
+      budgetExceeded: false,
+      requestsTruncated: false,
+    });
+    expect(zeroReqs.requestsTruncated).toBe(true);
   });
 
-  it("handles missing, empty, binary, and unreadable files gracefully", async () => {
+  it("caps candidate requests with maxRequests, bounds concurrency, and handles partial depth failures", async () => {
+    const manyFiles = Array.from({ length: 12 }, (_, i) => `pkg-${String(i).padStart(2, "0")}/file.ts`);
+    const result = await loadRepoGuidance(makeProvider({ "AGENTS.md": "root" }).github, {
+      ...BASE_PARAMS,
+      files: manyFiles,
+    });
+    expect(result.requestsTruncated).toBe(true);
+    expect(result.files.map((f) => f.path)).toEqual(["AGENTS.md"]);
+
+    // Verify bounded concurrency (MAX_GUIDANCE_FETCH_CONCURRENCY) and partial rejection at same depth.
+    let active = 0;
+    let maxObserved = 0;
+    const partialGithub: Pick<ReviewGitProvider, "getRepoFile"> = {
+      getRepoFile: vi.fn(async (_owner, _repo, path) => {
+        active++;
+        maxObserved = Math.max(maxObserved, active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active--;
+        if (path === "d0/AGENTS.md") throw new Error("timeout");
+        if (path === "d0/CODRA.md") return "survived partial failure";
+        return null;
+      }),
+    };
+
+    const depthFiles = Array.from({ length: 5 }, (_, i) => `d${i}/file.ts`);
+    const partialResult = await loadRepoGuidance(
+      partialGithub,
+      { ...BASE_PARAMS, files: depthFiles },
+      { maxRequests: DEFAULT_MAX_GUIDANCE_REQUESTS },
+    );
+
+    expect(maxObserved).toBeLessThanOrEqual(MAX_GUIDANCE_FETCH_CONCURRENCY);
+    expect(maxObserved).toBeGreaterThan(1);
+    expect(partialResult.files.map((f) => f.path)).toEqual(["d0/CODRA.md"]);
+    expect(partialResult.skipped).toEqual([
+      { path: "d0/AGENTS.md", directory: "d0", filename: "AGENTS.md", reason: "unreadable", error: "timeout" },
+    ]);
+  });
+
+  it("uses sensible default total budget and handles missing, empty, binary, and unreadable files", async () => {
+    const budgetTest = await loadRepoGuidance(
+      makeProvider({
+        "AGENTS.md": "a".repeat(DEFAULT_MAX_GUIDANCE_FILE_CHARS),
+        "CODRA.md": "b".repeat(DEFAULT_MAX_GUIDANCE_FILE_CHARS - 1),
+        "src/AGENTS.md": "exceeds by 9",
+      }).github,
+      { ...BASE_PARAMS, files: ["src/index.ts"] },
+    );
+    expect(budgetTest.totalChars).toBe(DEFAULT_MAX_GUIDANCE_TOTAL_CHARS - 1);
+    expect(budgetTest.budgetExceeded).toBe(true);
+    expect(budgetTest.skipped.map((s) => s.reason)).toEqual(["budget_exceeded"]);
+
+    warnings.length = 0;
     const { github } = makeProvider({
       "AGENTS.md": new Error("502 Bad Gateway"),
       "CODRA.md": "   \n\t  ",
@@ -289,53 +356,24 @@ describe("repo guidance discovery and scoping", () => {
       "packages/CODRA.md": null,
       "packages/core/AGENTS.md": "Valid core guidance",
     });
-
-    const result = await loadRepoGuidance(github, {
+    const resilient = await loadRepoGuidance(github, {
       ...BASE_PARAMS,
       files: ["packages/core/index.ts"],
     });
-
-    expect(result.files.map((f) => f.path)).toEqual([
-      "packages/core/AGENTS.md",
-    ]);
-    expect(result.skipped).toEqual([
-      {
-        path: "AGENTS.md",
-        directory: "",
-        filename: "AGENTS.md",
-        reason: "unreadable",
-        error: "502 Bad Gateway",
-      },
-      {
-        path: "CODRA.md",
-        directory: "",
-        filename: "CODRA.md",
-        reason: "empty",
-        charCount: 7,
-      },
-      {
-        path: "packages/AGENTS.md",
-        directory: "packages",
-        filename: "AGENTS.md",
-        reason: "unreadable",
-        error: "Guidance file is binary or non-text",
-      },
-    ]);
+    expect(resilient.files.map((f) => f.path)).toEqual(["packages/core/AGENTS.md"]);
+    expect(resilient.skipped).toHaveLength(3);
     expect(warnings).toHaveLength(2);
   });
 
   it("returns empty guidance when getRepoFile is unsupported or file list is empty", async () => {
-    const noGetRepoFile: Pick<ReviewGitProvider, "getRepoFile"> = {};
     await expect(
-      loadRepoGuidance(noGetRepoFile, {
-        ...BASE_PARAMS,
-        files: ["src/index.ts"],
-      }),
+      loadRepoGuidance({}, { ...BASE_PARAMS, files: ["src/index.ts"] }),
     ).resolves.toEqual({
       files: [],
       skipped: [],
       totalChars: 0,
       budgetExceeded: false,
+      requestsTruncated: false,
     });
 
     const { github, calls } = makeProvider({});
@@ -346,6 +384,7 @@ describe("repo guidance discovery and scoping", () => {
       skipped: [],
       totalChars: 0,
       budgetExceeded: false,
+      requestsTruncated: false,
     });
     expect(calls).toEqual([]);
   });

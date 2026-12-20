@@ -112,10 +112,12 @@ Codra includes a folder-scoped repository guidance loader (`loadRepoGuidance`) f
 - **Folder scoping rules**:
   - Guidance at the repository root (`AGENTS.md`, `CODRA.md`) applies to every changed file.
   - Guidance in a subfolder (for example `packages/core/CODRA.md`) applies to changed files in that folder and all nested descendants (such as `packages/core/src/review/guidance.ts`), while excluding sibling directories (such as `packages/api/` or `packages/core-extra/`).
+  - Relative `..` path segments are canonicalized before scoping, and paths that escape above the repository root are ignored.
   - For each changed file, all matching parent/root guidance is included together with more specific subfolder guidance in root-to-child order.
-- **Size limits and error handling**:
-  - **Per-file limit**: `8,000` characters per guidance file. Files exceeding this limit are skipped as oversized.
-  - **Total budget**: `16,000` characters across all loaded guidance files for a review, evaluated from shallowest (root) to deepest directories so broad repository rules are preserved first.
+- **Size limits, request cap, and error handling**:
+  - **Per-file limit**: `8,000` characters per guidance file (`maxFileChars`). Files exceeding this limit are skipped as `oversized`.
+  - **Total budget (greedy fit)**: `16,000` characters across all loaded guidance files (`maxTotalChars`), evaluated shallowest-first (`AGENTS.md` then `CODRA.md` per directory). If a file exceeds the remaining budget, it is skipped as `budget_exceeded` (`budgetExceeded: true`) while smaller files at the same or deeper directories can still fit into the remaining budget. Once `totalChars` reaches `maxTotalChars`, deeper directories are not queried to conserve subrequests.
+  - **Request cap**: discovery is capped at `20` `getRepoFile` requests by default (`maxRequests`, fetched at a bounded concurrency of `6`), prioritizing shallowest directories first (`requestsTruncated: true` when candidates are capped) so broad monorepo PRs stay within Worker subrequest budgets.
   - Missing, empty/whitespace-only, oversized, binary, or unreadable files are skipped gracefully without failing the review.
 
 <h2 id="model-routing">Model Routing</h2>

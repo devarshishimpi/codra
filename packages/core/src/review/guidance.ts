@@ -6,7 +6,8 @@ export type GuidanceFilename = (typeof GUIDANCE_FILENAMES)[number];
 
 export const DEFAULT_MAX_GUIDANCE_FILE_CHARS = 8_000;
 export const DEFAULT_MAX_GUIDANCE_TOTAL_CHARS = 16_000;
-const MAX_GUIDANCE_FETCH_CONCURRENCY = 6;
+export const DEFAULT_MAX_GUIDANCE_REQUESTS = 20;
+export const MAX_GUIDANCE_FETCH_CONCURRENCY = 6;
 
 export interface GuidanceCandidate {
   path: string;
@@ -52,8 +53,10 @@ export interface RepoGuidance {
   skipped: SkippedGuidanceFile[];
   /** Total characters across all loaded guidance files. */
   totalChars: number;
-  /** True when the total guidance character limit prevented loading additional files. */
+  /** True when at least one existing candidate file was skipped due to `maxTotalChars`. */
   budgetExceeded: boolean;
+  /** True when candidate paths exceeded `maxRequests` and deeper candidates were not queried. */
+  requestsTruncated: boolean;
 }
 
 export interface LoadRepoGuidanceParams {
@@ -66,24 +69,45 @@ export interface LoadRepoGuidanceParams {
 export interface LoadRepoGuidanceOptions {
   maxFileChars?: number;
   maxTotalChars?: number;
+  maxRequests?: number;
 }
 
 function extractPathInput(entry: string | { path: string }): string {
   return typeof entry === "string" ? entry : entry.path;
 }
 
-export function normalizeRepoPath(rawPath: string): string {
-  const segments = rawPath
-    .replace(/\\/g, "/")
-    .split("/")
-    .filter((segment) => segment.length > 0 && segment !== ".");
-  return segments.join("/");
+function normalizeLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.floor(value));
 }
 
-function directoryOfPath(filePath: string): string {
-  const normalized = normalizeRepoPath(filePath);
-  const lastSlash = normalized.lastIndexOf("/");
-  return lastSlash === -1 ? "" : normalized.slice(0, lastSlash);
+function tryNormalizeRepoPath(rawPath: string): string | null {
+  const stack: string[] = [];
+  for (const segment of rawPath.replace(/\\/g, "/").split("/")) {
+    if (segment.length === 0 || segment === ".") continue;
+    if (segment === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(segment);
+  }
+  return stack.join("/");
+}
+
+/**
+ * Canonicalizes a repository-relative path, resolving `.` and `..` segments.
+ * Paths that escape above the repository root resolve to `""`.
+ */
+export function normalizeRepoPath(rawPath: string): string {
+  return tryNormalizeRepoPath(rawPath) ?? "";
+}
+
+function directoryOfPath(normalizedFilePath: string): string {
+  const lastSlash = normalizedFilePath.lastIndexOf("/");
+  return lastSlash === -1 ? "" : normalizedFilePath.slice(0, lastSlash);
 }
 
 function directoryDepth(directory: string): number {
@@ -100,7 +124,7 @@ export function listGuidanceDirectories(
   const dirs = new Set<string>();
 
   for (const entry of files) {
-    const normalized = normalizeRepoPath(extractPathInput(entry));
+    const normalized = tryNormalizeRepoPath(extractPathInput(entry));
     if (!normalized) continue;
 
     dirs.add("");
@@ -143,17 +167,18 @@ export function listGuidanceCandidatePaths(
 /**
  * Returns true when guidance placed in `guidanceDirectory` applies to `filePath`.
  * Root guidance (`""`) applies to all files; subfolder guidance applies to files in
- * that folder and any nested descendant folders.
+ * that folder and any nested descendant folders. Paths escaping repo root never match.
  */
 export function isGuidanceInScope(
   guidanceDirectory: string,
   filePath: string,
 ): boolean {
-  const normalizedFile = normalizeRepoPath(filePath);
+  const normalizedFile = tryNormalizeRepoPath(filePath);
   if (!normalizedFile) return false;
 
-  const normalizedDir = normalizeRepoPath(guidanceDirectory);
-  if (!normalizedDir) return true;
+  const normalizedDir = tryNormalizeRepoPath(guidanceDirectory);
+  if (normalizedDir === null) return false;
+  if (normalizedDir === "") return true;
 
   const fileDir = directoryOfPath(normalizedFile);
   return (
@@ -167,30 +192,43 @@ function unwrapGuidanceFiles(
   return "files" in guidance ? guidance.files : guidance;
 }
 
+function compareGuidanceOrder(a: GuidanceFile, b: GuidanceFile): number {
+  const depthDiff = a.depth - b.depth;
+  if (depthDiff !== 0) return depthDiff;
+  const dirDiff = a.directory.localeCompare(b.directory);
+  if (dirDiff !== 0) return dirDiff;
+  return (
+    GUIDANCE_FILENAMES.indexOf(a.filename) -
+    GUIDANCE_FILENAMES.indexOf(b.filename)
+  );
+}
+
 /**
- * Selects all loaded guidance files that apply to `filePath`, preserving root-to-specific order.
+ * Selects all loaded guidance files that apply to `filePath`, sorted root-to-specific.
  */
 export function selectGuidanceForFile(
   guidance: RepoGuidance | readonly GuidanceFile[],
   filePath: string,
 ): GuidanceFile[] {
-  return unwrapGuidanceFiles(guidance).filter((entry) =>
-    isGuidanceInScope(entry.directory, filePath),
-  );
+  return unwrapGuidanceFiles(guidance)
+    .filter((entry) => isGuidanceInScope(entry.directory, filePath))
+    .sort(compareGuidanceOrder);
 }
 
 /**
  * Selects the deduplicated union of loaded guidance files applicable to any file in `filePaths`,
- * preserving root-to-specific order.
+ * sorted root-to-specific.
  */
 export function selectGuidanceForFiles(
   guidance: RepoGuidance | readonly GuidanceFile[],
   filePaths: ReadonlyArray<string | { path: string }>,
 ): GuidanceFile[] {
   const targets = filePaths.map(extractPathInput);
-  return unwrapGuidanceFiles(guidance).filter((entry) =>
-    targets.some((target) => isGuidanceInScope(entry.directory, target)),
-  );
+  return unwrapGuidanceFiles(guidance)
+    .filter((entry) =>
+      targets.some((target) => isGuidanceInScope(entry.directory, target)),
+    )
+    .sort(compareGuidanceOrder);
 }
 
 async function mapWithConcurrency<T, R>(
@@ -238,8 +276,14 @@ async function fetchCandidate(
 
 /**
  * Discovers and loads `AGENTS.md` and `CODRA.md` files across the changed files'
- * directory hierarchy while enforcing per-file and total character limits.
- * Missing, oversized, empty, or unreadable files never fail the review.
+ * directory hierarchy while enforcing per-file, total-character, and request caps.
+ *
+ * Uses greedy budget fitting: files are evaluated shallowest-first (`AGENTS.md` then
+ * `CODRA.md` within each directory), skipping files that exceed `maxFileChars` or the
+ * remaining `maxTotalChars` while still allowing smaller files in remaining budget. Once
+ * `totalChars >= maxTotalChars`, deeper directories are not queried to save subrequests.
+ * `budgetExceeded` is true only when an existing candidate file is skipped due to
+ * `maxTotalChars`. Missing, oversized, empty, or unreadable files never fail the review.
  */
 export async function loadRepoGuidance(
   github: Pick<ReviewGitProvider, "getRepoFile">,
@@ -251,6 +295,7 @@ export async function loadRepoGuidance(
     skipped: [],
     totalChars: 0,
     budgetExceeded: false,
+    requestsTruncated: false,
   };
 
   if (!github.getRepoFile) return emptyResult;
@@ -258,21 +303,34 @@ export async function loadRepoGuidance(
   const candidates = listGuidanceCandidatePaths(params.files);
   if (candidates.length === 0) return emptyResult;
 
-  const maxFileChars = Math.max(
-    0,
-    options?.maxFileChars ?? DEFAULT_MAX_GUIDANCE_FILE_CHARS,
+  const maxFileChars = normalizeLimit(
+    options?.maxFileChars,
+    DEFAULT_MAX_GUIDANCE_FILE_CHARS,
   );
-  const maxTotalChars = Math.max(
-    0,
-    options?.maxTotalChars ?? DEFAULT_MAX_GUIDANCE_TOTAL_CHARS,
+  const maxTotalChars = normalizeLimit(
+    options?.maxTotalChars,
+    DEFAULT_MAX_GUIDANCE_TOTAL_CHARS,
+  );
+  const maxRequests = normalizeLimit(
+    options?.maxRequests,
+    DEFAULT_MAX_GUIDANCE_REQUESTS,
   );
 
-  if (maxTotalChars === 0) {
-    return { ...emptyResult, budgetExceeded: true };
+  const requestsTruncated = candidates.length > maxRequests;
+  if (requestsTruncated) {
+    logger.warn(
+      `Guidance discovery capped at ${maxRequests} requests (${candidates.length} candidates)`,
+      { ref: params.ref },
+    );
   }
 
+  if (maxTotalChars === 0 || maxRequests === 0) {
+    return { ...emptyResult, requestsTruncated };
+  }
+
+  const cappedCandidates = candidates.slice(0, maxRequests);
   const byDepth = new Map<number, GuidanceCandidate[]>();
-  for (const candidate of candidates) {
+  for (const candidate of cappedCandidates) {
     const bucket = byDepth.get(candidate.depth);
     if (bucket) {
       bucket.push(candidate);
@@ -290,7 +348,6 @@ export async function loadRepoGuidance(
 
   for (const depth of depths) {
     if (totalChars >= maxTotalChars) {
-      budgetExceeded = true;
       break;
     }
 
@@ -407,5 +464,6 @@ export async function loadRepoGuidance(
     skipped,
     totalChars,
     budgetExceeded,
+    requestsTruncated,
   };
 }
