@@ -39,6 +39,8 @@ export {
 
 export { extractReviewRequest, type ReviewRequest } from "./request";
 
+export { detectRevert, type RevertDetection } from "./revert-detect";
+
 export {
   applyConvergenceSummaryNote,
   evaluateConvergencePolicy,

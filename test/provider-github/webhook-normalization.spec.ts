@@ -63,9 +63,34 @@ describe("normalizeGitHubWebhook", () => {
           base: { sha: "b".repeat(40), ref: "main" },
           draft: false,
           body: null,
+          merged: false,
         },
       },
     });
+  });
+
+  it("preserves pull_request.merged when true", () => {
+    const payload = {
+      action: "closed",
+      installation: { id: 123 },
+      repository,
+      pull_request: {
+        number: 32,
+        title: 'Revert "Closed pull request"',
+        body: "This reverts commit abc1234.",
+        user: { login: "octocat" },
+        head: { sha: "h".repeat(40), ref: "revert-31" },
+        base: { sha: "b".repeat(40), ref: "main" },
+        draft: false,
+        merged: true,
+      },
+    };
+
+    const normalized = normalizeGitHubWebhook("pull_request", payload);
+    expect(normalized?.eventName).toBe("change_request");
+    if (normalized && "changeRequest" in normalized.payload) {
+      expect(normalized.payload.changeRequest.merged).toBe(true);
+    }
   });
 
   it("returns null for unsupported webhook events", () => {

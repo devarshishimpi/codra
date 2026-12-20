@@ -368,16 +368,13 @@ export async function findLatestDoneJobByCommitOrPrTitle(
       ? [input.repositoryId]
       : [input.owner, input.repo];
 
-  const findDoneBy = async (
-    column: "commit_sha" | "pr_title",
-    value: Uint8Array | string,
-  ) => {
+  const findDoneByCondition = async (conditionSql: string, value: Uint8Array | string) => {
     const [row] = await queryRows<JobRow>(
       env,
       `SELECT j.*, r.owner, r.repo, r.installation_id
        FROM jobs j
        JOIN repositories r ON j.repository_id = r.id
-       WHERE ${byRepo} AND j.${column} = $${repoParams.length + 1} AND j.status = 'done'
+       WHERE ${byRepo} AND ${conditionSql} AND j.status = 'done'
        ORDER BY j.created_at DESC
        LIMIT 1`,
       [...repoParams, value],
@@ -385,18 +382,19 @@ export async function findLatestDoneJobByCommitOrPrTitle(
     return row ? mapJob(row) : null;
   };
 
-  const commitSha = input.commitSha?.trim();
-  if (
-    commitSha &&
-    (commitSha.length === 40 || commitSha.length === 64) &&
-    /^[0-9a-f]+$/i.test(commitSha)
-  ) {
-    const match = await findDoneBy("commit_sha", hexToBytes(commitSha));
+  const commitSha = input.commitSha?.trim().toLowerCase();
+  const valueIdx = repoParams.length + 1;
+  if (commitSha && (commitSha.length === 40 || commitSha.length === 64) && /^[0-9a-f]+$/.test(commitSha)) {
+    const match = await findDoneByCondition(`j.commit_sha = $${valueIdx}`, hexToBytes(commitSha));
+    if (match) return match;
+  } else if (commitSha && /^[0-9a-f]{7,39}$/.test(commitSha)) {
+    // Strictly validated hex-only prefix, so LIKE cannot see wildcards (`%`/`_`).
+    const match = await findDoneByCondition(`encode(j.commit_sha, 'hex') LIKE $${valueIdx} || '%'`, commitSha);
     if (match) return match;
   }
 
   const prTitle = input.prTitle?.trim();
-  return prTitle ? findDoneBy("pr_title", prTitle) : null;
+  return prTitle ? findDoneByCondition(`j.pr_title = $${valueIdx}`, prTitle) : null;
 }
 
 export async function markJobReverted(

@@ -39,6 +39,7 @@ describe("normalizeGitHubWebhook", () => {
           base: { sha: "base123", ref: "main" },
           draft: false,
           body: "PR description",
+          merged: false,
         },
       },
     });

@@ -1,4 +1,7 @@
 import { createApiRouter } from "@codraoss/api";
+import { completeJob, getJob, insertJob } from "@codraoss/db/jobs";
+import { upsertRepoConfig } from "@codraoss/db/repo-configs";
+import { defaultRepoConfig } from "@codraoss/schema";
 import { createMockPRWebhook, createTestEnv, uniqueName } from "../helpers";
 
 import { signPayload } from "../mocks/fixtures";
@@ -96,22 +99,7 @@ describe("Webhook Handling Suite", () => {
     rawPayload.pull_request.head.sha = "a".repeat(40);
     rawPayload.pull_request.base.sha = "b".repeat(40);
     const body = JSON.stringify(rawPayload);
-    const signature = await signPayload(env.GITHUB_APP_WEBHOOK_SECRET, body);
-
-    const response = await app.request(
-      "http://codra.test/webhook",
-      {
-        method: "POST",
-        headers: {
-          "x-github-event": "pull_request",
-          "x-github-delivery": uniqueName("delivery"),
-          "x-hub-signature-256": signature,
-          "content-type": "application/json",
-        },
-        body,
-      },
-      env,
-    );
+    const response = await sendWebhook("pull_request", body);
 
     const json = (await response.json()) as any;
     expect(response.status).toBe(202);
@@ -324,22 +312,7 @@ describe("Webhook Handling Suite", () => {
       },
     };
     const body = JSON.stringify(commentPayload);
-    const signature = await signPayload(env.GITHUB_APP_WEBHOOK_SECRET, body);
-
-    const response = await app.request(
-      "http://codra.test/webhook",
-      {
-        method: "POST",
-        headers: {
-          "x-github-event": "issue_comment",
-          "x-github-delivery": uniqueName("comment-mention"),
-          "x-hub-signature-256": signature,
-          "content-type": "application/json",
-        },
-        body,
-      },
-      env,
-    );
+    const response = await sendWebhook("issue_comment", body, env, uniqueName("comment-mention"));
 
     const json = (await response.json()) as any;
     expect(response.status).toBe(202);
@@ -350,5 +323,108 @@ describe("Webhook Handling Suite", () => {
     expect(queue.sent[0].payload).toBeUndefined();
     expect(queue.sent[0].eventName).toBe("comment");
     expect(queue.sent[0].deliveryId).toBeDefined();
+  });
+
+  async function sendWebhook(
+    eventName: string,
+    rawBody: string,
+    targetEnv = env,
+    deliveryId = uniqueName("delivery"),
+  ) {
+    return app.request("http://codra.test/webhook", {
+      method: "POST",
+      headers: {
+        "x-github-event": eventName,
+        "x-github-delivery": deliveryId,
+        "x-hub-signature-256": await signPayload(targetEnv.GITHUB_APP_WEBHOOK_SECRET, rawBody),
+        "content-type": "application/json",
+      },
+      body: rawBody,
+    }, targetEnv);
+  }
+
+  async function seedDoneJob(repoName: string, prNumber: number, prTitle: string, commitSha: string) {
+    const job = await insertJob(env, {
+      installationId: "12345", owner: "test-owner", repo: repoName, prNumber,
+      prTitle, prAuthor: "dev-author", commitSha, baseSha: "f".repeat(40),
+      trigger: "auto", headRef: "feature", baseRef: "main",
+    });
+    await completeJob(env, job.id, {
+      verdict: "approve", fileCount: 1, commentCount: 0, totalInputTokens: 10, totalOutputTokens: 5,
+      summaryMarkdown: "LGTM", reviewId: null, summaryModel: "test-model",
+    });
+    return job;
+  }
+
+  async function sendRevertPrClose(
+    repoName: string,
+    revertPrNumber: number,
+    title: string,
+    body: string | null,
+    merged: boolean,
+  ) {
+    const payload = JSON.stringify(createMockPRWebhook({
+      action: "closed",
+      repository: { name: repoName, owner: { login: "test-owner" } },
+      pull_request: {
+        number: revertPrNumber, title, body, user: { login: "dev-author" },
+        head: { sha: "a".repeat(40), ref: "revert-pr" }, base: { sha: "b".repeat(40), ref: "main" },
+        draft: false, merged,
+      },
+    }));
+    const response = await sendWebhook("pull_request", payload);
+    expect(response.status).toBe(202);
+    return response;
+  }
+
+  it("handles revert PR webhooks across SHA/title modes, labels=false, duplicates, and non-matches", async () => {
+    // 1) Abbreviated 7-39 char SHA-only revert (non-matching title)
+    const abbrevRepo = uniqueName("repo-revert-abbrev");
+    const abbrevJob = await seedDoneJob(abbrevRepo, 10, "Original feature", `beef1234${"e".repeat(32)}`);
+    await sendRevertPrClose(abbrevRepo, 11, "Manual rollback PR", "This reverts commit beef1234.", true);
+    expect((await getJob(env, abbrevJob.id))?.outcome).toBe("reverted");
+    expect((await getJob(env, abbrevJob.id))?.reverted_by_pr_number).toBe(11);
+
+    // 2) Title-only revert (null body) + nested `Revert "Revert \"...\""` title
+    const nestedRepo = uniqueName("repo-revert-nested");
+    const nestedTitle = 'Revert "Add feature Z"';
+    const nestedJob = await seedDoneJob(nestedRepo, 12, nestedTitle, "9".repeat(40));
+    await sendRevertPrClose(nestedRepo, 13, `Revert "${nestedTitle}"`, null, true);
+    expect((await getJob(env, nestedJob.id))?.outcome).toBe("reverted");
+    expect((await getJob(env, nestedJob.id))?.reverted_by_pr_number).toBe(13);
+
+    // 3) review.labels = false still records revert without queueing close label cleanup
+    (env.REVIEW_QUEUE as any).sent.length = 0;
+    const noLabelsRepo = uniqueName("repo-revert-nolabels");
+    await upsertRepoConfig(env, {
+      installationId: "12345", owner: "test-owner", repo: noLabelsRepo,
+      parsedJson: { ...defaultRepoConfig, review: { ...defaultRepoConfig.review, labels: false } },
+    });
+    const noLabelsJob = await seedDoneJob(noLabelsRepo, 14, "Feature no labels", "d".repeat(40));
+    const noLabelsResp = await sendRevertPrClose(
+      noLabelsRepo, 15, 'Revert "Feature no labels"', "No SHA here", true,
+    );
+    expect(await noLabelsResp.json()).toEqual({ ok: true, ignored: true });
+    expect((env.REVIEW_QUEUE as any).sent).toHaveLength(0);
+    expect((await getJob(env, noLabelsJob.id))?.outcome).toBe("reverted");
+
+    // 4) Duplicate merged-revert delivery preserves initial reverted_at & reverted_by_pr_number
+    const firstSnap = await getJob(env, noLabelsJob.id);
+    await sendRevertPrClose(noLabelsRepo, 99, 'Revert "Feature no labels"', "No SHA here", true);
+    const secondSnap = await getJob(env, noLabelsJob.id);
+    expect(secondSnap?.reverted_by_pr_number).toBe(15);
+    expect(secondSnap?.reverted_at).toEqual(firstSnap?.reverted_at);
+
+    // 5) Unmerged revert PR and non-matching revert PR leave unrelated done jobs untouched
+    const untouchedRepo = uniqueName("repo-revert-untouched");
+    const untouchedJob = await seedDoneJob(untouchedRepo, 20, "Unrelated feature", "c".repeat(40));
+    await sendRevertPrClose(
+      untouchedRepo, 21, 'Revert "Unrelated feature"', `This reverts commit ${"c".repeat(40)}.`, false,
+    );
+    await sendRevertPrClose(
+      untouchedRepo, 22, 'Revert "Different feature"', `This reverts commit ${"1".repeat(40)}.`, true,
+    );
+    expect((await getJob(env, untouchedJob.id))?.outcome).toBeNull();
+    expect((await getJob(env, untouchedJob.id))?.reverted_by_pr_number).toBeNull();
   });
 });
