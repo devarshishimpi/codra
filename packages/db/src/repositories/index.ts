@@ -8,3 +8,8 @@ export {
 } from "./settings-repository";
 export { makeRepoConfigStore } from "./repo-config-repository";
 export { makeInstanceIdStore } from "./instance-id-repository";
+export {
+  getRecurringFindings,
+  makeRecurringFindingsStore,
+  type GetRecurringFindingsInput,
+} from "../recurring-findings";
