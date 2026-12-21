@@ -28,6 +28,14 @@ export type GetRecurringFindingsInput = {
   minOccurrences?: number;
   minPrs?: number;
   limit?: number;
+  includeDismissed?: boolean;
+};
+
+export type DismissRecurringFindingInput = {
+  owner: string;
+  repo: string;
+  clusterKey: string;
+  dismissedBy?: number | null;
 };
 
 export type RecurringFindingsOptions = {
@@ -130,6 +138,7 @@ export async function getRecurringFindings(
 
   const { days, minOccurrences, minPrs, limit } =
     resolveRecurringFindingsOptions(input);
+  const includeDismissed = Boolean(input.includeDismissed);
 
   // Deduplicate feedback per posted comment (preferring explicit dashboard labels over webhook deletions).
   const rows = await queryRows<RecurringFindingRow>(
@@ -158,8 +167,17 @@ export async function getRecurringFindings(
       ),
       filtered_comments AS (
         SELECT *
-        FROM posted_comments
-        WHERE normalized_title <> ''
+        FROM posted_comments pc
+        WHERE pc.normalized_title <> ''
+          AND (
+            $7::boolean
+            OR NOT EXISTS (
+              SELECT 1
+              FROM recurring_finding_dismissals rfd
+              WHERE rfd.repository_id = pc.repository_id
+                AND rfd.cluster_key = pc.claim_type || ':' || pc.normalized_title
+            )
+          )
       ),
       comment_feedback_latest AS (
         SELECT DISTINCT ON (fc.id)
@@ -207,15 +225,49 @@ export async function getRecurringFindings(
         fc.normalized_title ASC
       LIMIT $6::int
     `,
-    [owner, repo, days, minOccurrences, minPrs, limit],
+    [owner, repo, days, minOccurrences, minPrs, limit, includeDismissed],
   );
 
   return rows.map(mapRecurringFindingRow);
+}
+
+/** Persist a repository-scoped dismissal for a recurring finding cluster key. */
+export async function dismissRecurringFinding(
+  env: DbEnv,
+  input: DismissRecurringFindingInput,
+): Promise<boolean> {
+  const owner = input.owner.trim();
+  const repo = input.repo.trim();
+  const clusterKey = input.clusterKey.trim();
+  if (!owner || !repo || !clusterKey) {
+    return false;
+  }
+
+  const rows = await queryRows<{ id: string }>(
+    env,
+    `
+      INSERT INTO recurring_finding_dismissals (repository_id, cluster_key, dismissed_by)
+      SELECT r.id, $3::text, $4::bigint
+      FROM repositories r
+      WHERE r.owner = $1
+        AND r.repo = $2
+      ON CONFLICT (repository_id, cluster_key)
+      DO UPDATE SET
+        dismissed_by = EXCLUDED.dismissed_by,
+        dismissed_at = now()
+      RETURNING id
+    `,
+    [owner, repo, clusterKey, input.dismissedBy ?? null],
+  );
+
+  return rows.length > 0;
 }
 
 export function makeRecurringFindingsStore(env: DbEnv) {
   return {
     getRecurringFindings: (input: GetRecurringFindingsInput) =>
       getRecurringFindings(env, input),
+    dismissRecurringFinding: (input: DismissRecurringFindingInput) =>
+      dismissRecurringFinding(env, input),
   };
 }

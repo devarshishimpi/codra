@@ -9,7 +9,9 @@ export {
 export { makeRepoConfigStore } from "./repo-config-repository";
 export { makeInstanceIdStore } from "./instance-id-repository";
 export {
+  dismissRecurringFinding,
   getRecurringFindings,
   makeRecurringFindingsStore,
+  type DismissRecurringFindingInput,
   type GetRecurringFindingsInput,
 } from "../recurring-findings";

@@ -50,4 +50,9 @@ export {
 
 export * from "./ports";
 export * from "./review/model-gates";
+export {
+  generateAgentsMdSuggestion,
+  type AgentsMdSuggestion,
+  type AgentsMdSuggestionKind,
+} from "./suggestions";
 

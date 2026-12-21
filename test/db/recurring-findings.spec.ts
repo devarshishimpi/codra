@@ -9,7 +9,10 @@ import {
   markCommentsPosted,
 } from "@codraoss/db/file-reviews";
 import { insertJob } from "@codraoss/db/jobs";
-import { getRecurringFindings } from "@codraoss/db/recurring-findings";
+import {
+  dismissRecurringFinding,
+  getRecurringFindings,
+} from "@codraoss/db/recurring-findings";
 import type { ParsedReviewComment } from "@codraoss/schema";
 import { createTestEnv, dbDescribe, sha, uniqueName } from "../helpers";
 
@@ -392,5 +395,32 @@ dbDescribe("getRecurringFindings", () => {
       repo,
     });
     expect(findings).toEqual([]);
+  });
+
+  it("excludes dismissed clusters by default, supports includeDismissed, and scopes dismissals per repo", async () => {
+    const repoA = uniqueName("recurring-dismiss-a");
+    const repoB = uniqueName("recurring-dismiss-b");
+    const seedCluster = async (repo: string, prefix: string, claimType: string, title: string) => {
+      for (let i = 1; i <= 3; i += 1) {
+        await seedComment({ repo, prNumber: i, commitSeed: `${prefix}-${i}`, path: `src/${prefix}-${i}.ts`, title, claimType, fingerprint: `${prefix}-fp-${i}` });
+      }
+    };
+    await seedCluster(repoA, "da-m", "missing_await", "Missing await on fetch");
+    await seedCluster(repoA, "da-s", "swallowed_error", "Swallowed error");
+    await seedCluster(repoB, "db-m", "missing_await", "Missing await on fetch");
+
+    const clusterKey = "missing_await:missing await on fetch";
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: repoA, clusterKey, dismissedBy: 99 })).toBe(true);
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: repoA, clusterKey, dismissedBy: 100 })).toBe(true);
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: uniqueName("missing-repo"), clusterKey, dismissedBy: 99 })).toBe(false);
+
+    const visibleInA = await getRecurringFindings(env, { owner: "test-owner", repo: repoA });
+    expect(visibleInA.map((f) => f.clusterKey)).toEqual(["swallowed_error:swallowed error"]);
+
+    const allInA = await getRecurringFindings(env, { owner: "test-owner", repo: repoA, includeDismissed: true });
+    expect(allInA.map((f) => f.clusterKey).sort()).toEqual([clusterKey, "swallowed_error:swallowed error"]);
+
+    const visibleInB = await getRecurringFindings(env, { owner: "test-owner", repo: repoB });
+    expect(visibleInB.map((f) => f.clusterKey)).toEqual([clusterKey]);
   });
 });

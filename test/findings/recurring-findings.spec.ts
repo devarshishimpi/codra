@@ -3,11 +3,15 @@ import { normalizeFindingTitle } from "@codraoss/core/fingerprint";
 import { runWithDb, type DbClient } from "@codraoss/db/client";
 import type { DbEnv } from "@codraoss/db/env";
 import {
+  dismissRecurringFinding,
   getRecurringFindings,
   mapRecurringFindingRow,
   resolveRecurringFindingsOptions,
 } from "@codraoss/db/recurring-findings";
-import { makeRecurringFindingsStore } from "@codraoss/db/repositories";
+import {
+  dismissRecurringFinding as dismissRecurringFindingFromRepo,
+  makeRecurringFindingsStore,
+} from "@codraoss/db/repositories";
 import { recurringFindingSchema } from "@codraoss/schema";
 
 const dummyEnv: DbEnv = {
@@ -250,13 +254,14 @@ describe("getRecurringFindings unit behavior", () => {
       client,
     );
 
-    expect(capturedParams).toEqual(["acme", "web", 365, 1, 2, 100]);
+    expect(capturedParams).toEqual(["acme", "web", 365, 1, 2, 100, false]);
     expect(capturedSql).toContain("rc.posted = TRUE");
     expect(capturedSql).toContain("COALESCE(rc.claim_type, 'unlabelled')");
     expect(capturedSql).toContain(
       "TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g'))",
     );
-    expect(capturedSql).toContain("WHERE normalized_title <> ''");
+    expect(capturedSql).toContain("WHERE pc.normalized_title <> ''");
+    expect(capturedSql).toContain("FROM recurring_finding_dismissals rfd");
     expect(capturedSql).toContain("SELECT DISTINCT ON (fc.id)");
     expect(capturedSql).toContain(
       "cf.created_at >= now() - ($3::int * interval '1 day')",
@@ -280,5 +285,90 @@ describe("getRecurringFindings unit behavior", () => {
       markedWrongCount: 1,
       falsePositiveRate: 0.5,
     });
+  });
+
+  it("forwards includeDismissed flag and persists dismissals via store", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    let returnDismissalRow = true;
+
+    const client: DbClient = {
+      async query<T>(sqlText: string, params: unknown[] = []) {
+        queries.push({ sql: sqlText, params });
+        if (sqlText.includes("INSERT INTO recurring_finding_dismissals")) {
+          return (returnDismissalRow ? [{ id: "dismiss-1" }] : []) as T[];
+        }
+        return [] as T[];
+      },
+      async transaction<T>(fn: (tx: DbClient) => Promise<T>) {
+        return fn(client);
+      },
+    };
+
+    const store = makeRecurringFindingsStore(dummyEnv);
+
+    await runWithDb(
+      dummyEnv,
+      () =>
+        store.getRecurringFindings({
+          owner: "acme",
+          repo: "web",
+          includeDismissed: true,
+        }),
+      client,
+    );
+    expect(queries[0].params).toEqual(["acme", "web", 30, 3, 2, 25, true]);
+
+    const blankResult = await runWithDb(
+      dummyEnv,
+      () =>
+        dismissRecurringFinding(dummyEnv, {
+          owner: "acme",
+          repo: "web",
+          clusterKey: "   ",
+          dismissedBy: 7,
+        }),
+      client,
+    );
+    expect(blankResult).toBe(false);
+    expect(queries).toHaveLength(1);
+
+    const dismissed = await runWithDb(
+      dummyEnv,
+      () =>
+        store.dismissRecurringFinding({
+          owner: "  acme ",
+          repo: " web ",
+          clusterKey: " missing_await:missing await ",
+          dismissedBy: 42,
+        }),
+      client,
+    );
+    expect(dismissed).toBe(true);
+    expect(queries[1].sql).toContain("INSERT INTO recurring_finding_dismissals");
+    expect(queries[1].params).toEqual([
+      "acme",
+      "web",
+      "missing_await:missing await",
+      42,
+    ]);
+
+    returnDismissalRow = false;
+    const missingRepo = await runWithDb(
+      dummyEnv,
+      () =>
+        dismissRecurringFindingFromRepo(dummyEnv, {
+          owner: "acme",
+          repo: "missing",
+          clusterKey: "missing_await:missing await",
+        }),
+      client,
+    );
+    expect(missingRepo).toBe(false);
+    expect(queries[2].params).toEqual([
+      "acme",
+      "missing",
+      "missing_await:missing await",
+      null,
+    ]);
   });
 });
