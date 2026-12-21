@@ -8,6 +8,8 @@ import type {
   RepoConfigResponse,
   RepoConfigsResponse,
   RetryJobResponse,
+  SetupCheckDefinitionsResponse,
+  SetupChecksResponse,
   StatsResponse,
   SyncReposResponse,
   UpdatesEmailResponse,
@@ -17,6 +19,7 @@ import type {
   LlmProvider,
   RepoConfig,
   ReviewSettings,
+  SetupCheckId,
 } from "@codraoss/schema";
 import { resolvedTimeZone } from "@client/lib/timezone";
 
@@ -330,6 +333,17 @@ export const api = {
     return request<{ ok: boolean; settings: ReviewSettings }>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(settings),
+    });
+  },
+  getSetupChecks() {
+    return request<SetupCheckDefinitionsResponse>("/api/setup-checks");
+  },
+  runSetupChecks(checks?: SetupCheckId[]) {
+    return request<SetupChecksResponse>("/api/setup-checks", {
+      method: "POST",
+      ...(checks && checks.length > 0
+        ? { body: JSON.stringify({ checks }) }
+        : {}),
     });
   },
 };
