@@ -48,6 +48,18 @@ export type PostedThread = {
   title: string;
 };
 
+export type ResolvedThreadFeedback = {
+  fingerprint: string | null;
+  fingerprint_v2: string | null;
+  anchor_hash: string | null;
+};
+
+export type ResolvedThreadFeedbackInput = {
+  fingerprint: string;
+  fingerprintV2?: string | null;
+  anchorHash: string | null;
+};
+
 export type BulkFileReviewInput = {
   filePath: string;
   fileStatus: "pending" | "done" | "skipped" | "failed";
@@ -156,6 +168,11 @@ export interface FileReviewStore {
     byFingerprint: Map<string, string>,
   ): Promise<void>;
   getPostedThreadsForPullRequest(jobId: string): Promise<PostedThread[]>;
+  getResolvedThreadFeedback?(jobId: string): Promise<ResolvedThreadFeedback[]>;
+  recordResolvedThreadFeedback?(
+    jobId: string,
+    entries: ResolvedThreadFeedbackInput[],
+  ): Promise<void>;
   markCommentDispositions(
     jobId: string,
     byFingerprint: Map<

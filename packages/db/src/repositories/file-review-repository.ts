@@ -1,6 +1,10 @@
 import type { FileReviewStore } from "@codraoss/core/ports";
 import type { DbEnv } from "../env";
 import {
+  getResolvedThreadFeedback,
+  recordResolvedThreadFeedback,
+} from "../file-reviews-findings";
+import {
   bulkInheritFileReviews,
   bulkMarkFilesFailed,
   bulkRecordRetryableFileReviewFailures,
@@ -37,6 +41,10 @@ export function makeFileReviewStore(env: DbEnv): FileReviewStore {
       setCommentThreadNodeIds(env, jobId, byFingerprint),
     getPostedThreadsForPullRequest: (jobId) =>
       getPostedThreadsForPullRequest(env, jobId),
+    getResolvedThreadFeedback: (jobId) =>
+      getResolvedThreadFeedback(env, jobId),
+    recordResolvedThreadFeedback: (jobId, entries) =>
+      recordResolvedThreadFeedback(env, jobId, entries),
     markCommentDispositions: (jobId, byFingerprint) =>
       markCommentDispositions(env, jobId, byFingerprint),
   };

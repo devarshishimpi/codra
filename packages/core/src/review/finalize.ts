@@ -22,6 +22,7 @@ import { sendReviewTelemetry } from "./telemetry";
 import { applyFindingGates } from "./gate-pipeline";
 import { applyConvergenceSummaryNote } from "./convergence";
 import { recordPostedReviewOutcomes } from "./finalize-outcomes";
+import { resolveStaleThreads } from "./resolve-threads";
 
 /**
  * Why a completed review is less than the whole pull request, for the job record the dashboard reads.
@@ -397,6 +398,32 @@ export async function runFinalizePhase(
       `Post-review labels/check-run update failed for job ${job.id}; review is posted and job is completed, so leaving it best-effort`,
       error instanceof Error ? error : new Error(String(error)),
     );
+  }
+
+  if (config.review.auto_resolve_threads !== false && github.resolveReviewThread) {
+    try {
+      const failedOrSkippedPaths = new Set(
+        reviews
+          .filter(
+            (reviewRow) =>
+              reviewRow.file_status === "failed" ||
+              reviewRow.file_status === "skipped",
+          )
+          .map((reviewRow) => reviewRow.file_path),
+      );
+      await resolveStaleThreads({
+        env,
+        jobId: job.id,
+        files: files.filter((file) => !failedOrSkippedPaths.has(file.path)),
+        finalComments,
+        github,
+      });
+    } catch (error) {
+      logger.warn(
+        `Post-review thread resolution failed for job ${job.id}; review is posted and job is completed, so leaving it best-effort`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
 
   await sendReviewTelemetry(

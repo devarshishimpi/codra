@@ -98,6 +98,9 @@ export function createMockGitHub(params: {
     ensureLabel: async () => undefined,
     addIssueLabels: async () => undefined,
     removeIssueLabelsIfPresent: async () => undefined,
+    resolveReviewThread: async (threadNodeId) => {
+      record(`resolveReviewThread:${threadNodeId}`);
+    },
   };
 }
 
