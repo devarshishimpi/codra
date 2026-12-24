@@ -2,8 +2,7 @@ import type { ClaimType, RecurringFinding } from "@codraoss/schema";
 
 export type AgentsMdSuggestionKind = "suppress_convention" | "prevent_bug";
 
-export type AgentsMdSuggestion = {
-  clusterKey: string;
+export type AgentsMdSuggestion = RecurringFinding & {
   suggestionKind: AgentsMdSuggestionKind;
   targetDirectory: string | null;
   suggestedMarkdown: string;
@@ -119,8 +118,10 @@ const CLAIM_TYPE_INSTRUCTIONS: Record<
 };
 
 function toDirectorySegments(rawPath: string): string[] | null {
+  const normalized = rawPath.trim().replace(/\\/g, "/");
+  const endsWithSlash = normalized.endsWith("/");
   const parts: string[] = [];
-  for (const segment of rawPath.trim().replace(/\\/g, "/").split("/")) {
+  for (const segment of normalized.split("/")) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
       if (parts.length === 0) return null;
@@ -129,6 +130,7 @@ function toDirectorySegments(rawPath: string): string[] | null {
     }
     parts.push(segment);
   }
+  if (endsWithSlash) return parts;
   if (parts.length <= 1) return [];
   return parts.slice(0, -1);
 }
@@ -144,7 +146,7 @@ export function resolveSharedDirectoryPrefix(
   for (const rawPath of examplePaths) {
     if (!rawPath || !rawPath.trim()) continue;
     const dirs = toDirectorySegments(rawPath);
-    if (dirs === null) continue;
+    if (dirs === null) return null;
     dirLists.push(dirs);
   }
 
@@ -167,12 +169,17 @@ export function resolveSharedDirectoryPrefix(
 
 function sanitizeInlineSubject(raw: string | undefined): string {
   if (!raw) return "";
-  return raw
+  const cleaned = raw
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^[-*+]\s+/, "")
-    .replace(/[.!?:;]+$/, "")
-    .trim();
+    .replace(/"/g, "'");
+
+  let end = cleaned.length;
+  while (end > 0 && ".!?:;".includes(cleaned[end - 1]!)) {
+    end -= 1;
+  }
+  return cleaned.slice(0, end).trim();
 }
 
 function buildInstructionBody(
@@ -220,7 +227,7 @@ export function generateAgentsMdSuggestion(
     : `- ${instruction}`;
 
   return {
-    clusterKey: finding.clusterKey,
+    ...finding,
     suggestionKind,
     targetDirectory,
     suggestedMarkdown,

@@ -256,7 +256,9 @@ describe("getRecurringFindings unit behavior", () => {
 
     expect(capturedParams).toEqual(["acme", "web", 365, 1, 2, 100, false]);
     expect(capturedSql).toContain("rc.posted = TRUE");
-    expect(capturedSql).toContain("COALESCE(rc.claim_type, 'unlabelled')");
+    expect(capturedSql).toContain(
+      "COALESCE(NULLIF(rc.claim_type, ''), 'unlabelled')",
+    );
     expect(capturedSql).toContain(
       "TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g'))",
     );
@@ -370,5 +372,19 @@ describe("getRecurringFindings unit behavior", () => {
       "missing_await:missing await",
       null,
     ]);
+
+    await expect(
+      runWithDb(
+        dummyEnv,
+        () =>
+          store.dismissRecurringFinding({
+            owner: "acme",
+            repo: "web",
+            clusterKey: "missing_await:missing await",
+            dismissedBy: 1.5,
+          }),
+        client,
+      ),
+    ).rejects.toThrow(/safe integer/i);
   });
 });

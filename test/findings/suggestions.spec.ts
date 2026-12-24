@@ -39,6 +39,9 @@ describe("generateAgentsMdSuggestion", () => {
       expect(suggestion.clusterKey).toBe(
         "missing_await:missing await on fetch",
       );
+      expect(suggestion.claimType).toBe("missing_await");
+      expect(suggestion.occurrenceCount).toBe(4);
+      expect(suggestion.distinctPrCount).toBe(3);
       expect(suggestion.suggestionKind).toBe("suppress_convention");
       expect(suggestion.suggestedMarkdown).toMatch(/^- /);
       expect(suggestion.suggestedMarkdown).toContain("Do not flag");
@@ -164,6 +167,24 @@ describe("generateAgentsMdSuggestion", () => {
         }),
       );
       expect(empty.targetDirectory).toBeNull();
+
+      const escapingPath = generateAgentsMdSuggestion(
+        makeFinding({
+          examplePaths: ["packages/api/a.ts", "../secret/b.ts"],
+        }),
+      );
+      expect(escapingPath.targetDirectory).toBeNull();
+      expect(escapingPath.suggestedMarkdown).not.toContain("In `");
+
+      const trailingSlash = generateAgentsMdSuggestion(
+        makeFinding({
+          examplePaths: ["packages/api/", "packages/api/routes.ts"],
+        }),
+      );
+      expect(trailingSlash.targetDirectory).toBe("packages/api");
+      expect(trailingSlash.suggestedMarkdown).toMatch(
+        /^- In `packages\/api\/`: /,
+      );
     });
   });
 
@@ -236,6 +257,30 @@ describe("generateAgentsMdSuggestion", () => {
       );
       expect(prototypeSafe.suggestedMarkdown).toBe(
         '- Prevent recurring issues related to "custom lint rule".',
+      );
+
+      const fallbackPattern = generateAgentsMdSuggestion(
+        makeFinding({
+          claimType: "other",
+          exampleTitles: ["   "],
+          normalizedTitle: "   ",
+          examplePaths: [],
+        }),
+      );
+      expect(fallbackPattern.suggestedMarkdown).toBe(
+        '- Prevent recurring issues related to "this recurring pattern".',
+      );
+
+      const quotedTitle = generateAgentsMdSuggestion(
+        makeFinding({
+          claimType: "other",
+          exampleTitles: ['Avoid "magic" `numbers` here???'],
+          normalizedTitle: "avoid magic numbers here",
+          examplePaths: [],
+        }),
+      );
+      expect(quotedTitle.suggestedMarkdown).toBe(
+        '- Prevent recurring issues related to "Avoid \'magic\' `numbers` here".',
       );
     });
   });

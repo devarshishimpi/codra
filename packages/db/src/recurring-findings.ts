@@ -153,7 +153,7 @@ export async function getRecurringFindings(
           rc.path,
           rc.fingerprint,
           rc.fingerprint_v2,
-          COALESCE(rc.claim_type, 'unlabelled') AS claim_type,
+          COALESCE(NULLIF(rc.claim_type, ''), 'unlabelled') AS claim_type,
           TRIM(REGEXP_REPLACE(LOWER(rc.title), '[^a-z0-9]+', ' ', 'g')) AS normalized_title,
           fr.created_at
         FROM review_comments rc
@@ -243,6 +243,15 @@ export async function dismissRecurringFinding(
     return false;
   }
 
+  if (
+    input.dismissedBy !== undefined &&
+    input.dismissedBy !== null &&
+    !Number.isSafeInteger(input.dismissedBy)
+  ) {
+    throw new Error("dismissedBy must be a safe integer");
+  }
+  const dismissedBy = input.dismissedBy ?? null;
+
   const rows = await queryRows<{ id: string }>(
     env,
     `
@@ -257,7 +266,7 @@ export async function dismissRecurringFinding(
         dismissed_at = now()
       RETURNING id
     `,
-    [owner, repo, clusterKey, input.dismissedBy ?? null],
+    [owner, repo, clusterKey, dismissedBy],
   );
 
   return rows.length > 0;
