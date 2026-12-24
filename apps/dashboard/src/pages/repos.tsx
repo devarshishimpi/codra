@@ -1,10 +1,8 @@
 import {
   Button,
   EmptyState,
-  Input,
   LinkButton,
   LoadError,
-  Select,
   Skeleton,
 } from "@codraoss/ui";
 import {
@@ -18,7 +16,7 @@ import {
 import { toast } from "sonner";
 import { api } from "@client/lib/api";
 import { PageHeader } from "@client/components/layout/page-header";
-import { GitBranch, RefreshCw, ArrowUpRight, Search } from "lucide-react";
+import { GitBranch, RefreshCw, ArrowUpRight } from "lucide-react";
 import { cn } from "@codraoss/ui/utils";
 import type { RepoConfigRecord } from "@codraoss/schema";
 import {
@@ -26,7 +24,8 @@ import {
   type ModelRouteConfig,
 } from "@client/components/features/models/model-route";
 
-import { RepoRow } from "@client/components/features/repos/repo-row";
+import { RepoListPanel } from "@client/components/features/repos/repo-list-panel";
+import { RecurringFindingsPanel } from "@client/components/features/repos/recurring-findings-panel";
 
 const RepoModelModal = lazy(() =>
   import("@client/components/features/repos/repo-model-modal").then((m) => ({
@@ -50,6 +49,10 @@ export function ReposPage() {
   ] = useReducer(reposReducer, INITIAL_REPOS_STATE);
   const [syncing, setSyncing] = useState(false);
   const [editingRepoId, setEditingRepoId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"repos" | "recurring-findings">(
+    "repos",
+  );
+  const [insightsRepoId, setInsightsRepoId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -308,79 +311,66 @@ export function ReposPage() {
           />
         </div>
       ) : (
-        <div className="ui-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex shrink-0 flex-col gap-2 border-b border-ui-line px-4 py-3 sm:flex-row sm:items-center">
-            <div className="relative min-w-0 flex-1">
-              <Search
-                size={13}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ui-subtle"
-              />
-              <Input
-                type="text"
-                size="sm"
-                placeholder="owner/repo..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-8"
-                aria-label="Search repositories"
-              />
-            </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="w-full sm:w-40">
-                <Select
-                  value={statusFilter}
-                  onValueChange={setStatusFilter}
-                  placeholder="All statuses"
-                  options={[
-                    { value: "", label: "All statuses" },
-                    { value: "enabled", label: "Enabled" },
-                    { value: "paused", label: "Paused" },
-                  ]}
-                  triggerClassName="h-8 text-xs"
-                />
-              </div>
-              <div className="w-full sm:w-40">
-                <Select
-                  value={strategyFilter}
-                  onValueChange={setStrategyFilter}
-                  placeholder="All strategies"
-                  options={[
-                    { value: "", label: "All strategies" },
-                    { value: "custom", label: "Custom strategy" },
-                    { value: "global", label: "Global strategy" },
-                  ]}
-                  triggerClassName="h-8 text-xs"
-                />
-              </div>
-            </div>
+        <>
+          <div
+            role="tablist"
+            aria-label="Repositories views"
+            className="flex shrink-0 items-center gap-1 self-start rounded-lg border border-ui-line bg-ui-fill/25 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "repos"}
+              onClick={() => setActiveTab("repos")}
+              className={cn(
+                "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                activeTab === "repos"
+                  ? "bg-card text-ui-default shadow-xs"
+                  : "text-ui-subtle hover:text-ui-default",
+              )}
+            >
+              Repositories
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "recurring-findings"}
+              onClick={() => setActiveTab("recurring-findings")}
+              className={cn(
+                "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                activeTab === "recurring-findings"
+                  ? "bg-card text-ui-default shadow-xs"
+                  : "text-ui-subtle hover:text-ui-default",
+              )}
+            >
+              Recurring Findings
+            </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-ui-line/60 flex flex-col">
-            {filteredRepos.length === 0 ? (
-              <EmptyState
-                icon={<Search />}
-                title="No repositories found"
-                description="No repositories match your current search or filters."
-                className="flex-1 rounded-none border-0"
-              />
-            ) : (
-              filteredRepos.map((repo) => {
-                const id = repoId(repo);
-                return (
-                  <RepoRow
-                    key={id}
-                    repo={repo}
-                    globalConfig={globalConfig}
-                    modelOptions={modelOptions}
-                    togglePending={pendingToggles.has(id)}
-                    onToggleEnabled={handleToggleEnabled}
-                    onEdit={(nextRepo) => setEditingRepoId(repoId(nextRepo))}
-                  />
-                );
-              })
-            )}
-          </div>
-        </div>
+          {activeTab === "recurring-findings" ? (
+            <RecurringFindingsPanel
+              repos={repos}
+              selectedRepoId={insightsRepoId}
+              onSelectRepoId={setInsightsRepoId}
+            />
+          ) : (
+            <RepoListPanel
+              repos={repos}
+              filteredRepos={filteredRepos}
+              globalConfig={globalConfig}
+              modelOptions={modelOptions}
+              search={search}
+              onSearchChange={setSearch}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              strategyFilter={strategyFilter}
+              onStrategyFilterChange={setStrategyFilter}
+              pendingToggles={pendingToggles}
+              onToggleEnabled={handleToggleEnabled}
+              onEdit={(nextRepo) => setEditingRepoId(repoId(nextRepo))}
+            />
+          )}
+        </>
       )}
 
       <Suspense fallback={null}>

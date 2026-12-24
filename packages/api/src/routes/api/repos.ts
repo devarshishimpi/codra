@@ -3,7 +3,24 @@ import { z } from "zod";
 import type { ApiEnv } from "../../ports";
 import { requirePermission, requireQuota } from "../../middleware/authorize";
 import { jsonError } from "../../http";
+import { generateAgentsMdSuggestion } from "@codraoss/core";
 import { repoConfigSchema } from "@codraoss/schema";
+
+const DEFAULT_RECURRING_DAYS = 30;
+const DEFAULT_RECURRING_MIN_OCCURRENCES = 3;
+const DEFAULT_RECURRING_MIN_PRS = 2;
+
+function parseOptionalIntQueryParam(
+  raw: string | undefined,
+): { ok: true; value: number | undefined } | { ok: false } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (!/^-?\d+$/.test(trimmed)) return { ok: false };
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed)) return { ok: false };
+  return { ok: true, value: parsed };
+}
 
 const repoConfigPatchSchema = z
   .strictObject({
@@ -224,6 +241,90 @@ export function createReposRouter() {
       enabled: patch.enabled,
     });
     await c.env.deps.config.invalidateRepoConfigCache(owner, repo);
+
+    return c.json({ ok: true });
+  });
+
+  app.get("/:owner/:repo/recurring-findings", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const denied = await requirePermission(c, "repos.read", {
+      type: "repo",
+      id: `${owner}/${repo}`,
+    });
+    if (denied) return denied;
+
+    const daysParam = parseOptionalIntQueryParam(c.req.query("days"));
+    const minOccurrencesParam = parseOptionalIntQueryParam(
+      c.req.query("minOccurrences"),
+    );
+    const minPrsParam = parseOptionalIntQueryParam(c.req.query("minPrs"));
+    const limitParam = parseOptionalIntQueryParam(c.req.query("limit"));
+
+    if (
+      !daysParam.ok ||
+      !minOccurrencesParam.ok ||
+      !minPrsParam.ok ||
+      !limitParam.ok
+    ) {
+      return jsonError("Invalid recurring findings query parameter.", 400);
+    }
+
+    const findings =
+      await c.env.deps.repositories.recurringFindings.getRecurringFindings(
+        c.env as any,
+        {
+          owner,
+          repo,
+          days: daysParam.value ?? DEFAULT_RECURRING_DAYS,
+          minOccurrences:
+            minOccurrencesParam.value ?? DEFAULT_RECURRING_MIN_OCCURRENCES,
+          minPrs: minPrsParam.value ?? DEFAULT_RECURRING_MIN_PRS,
+          ...(limitParam.value !== undefined ? { limit: limitParam.value } : {}),
+        },
+      );
+
+    return c.json({
+      suggestions: findings.map(generateAgentsMdSuggestion),
+    });
+  });
+
+  app.post("/:owner/:repo/recurring-findings/:clusterKey/dismiss", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+    const clusterKey = c.req.param("clusterKey");
+
+    const denied = await requirePermission(c, "repos.config.write", {
+      type: "repo",
+      id: `${owner}/${repo}`,
+    });
+    if (denied) return denied;
+
+    if (!clusterKey.trim()) {
+      return jsonError("Cluster key is required.", 400);
+    }
+
+    const rawUserId = c.get("sessionUser")?.providerUserId;
+    const parsedUserId = rawUserId ? Number(rawUserId) : null;
+    const dismissedBy =
+      parsedUserId !== null && Number.isSafeInteger(parsedUserId)
+        ? parsedUserId
+        : null;
+
+    const dismissed =
+      await c.env.deps.repositories.recurringFindings.dismissRecurringFinding(
+        c.env as any,
+        {
+          owner,
+          repo,
+          clusterKey,
+          dismissedBy,
+        },
+      );
+
+    if (!dismissed) {
+      return jsonError("Repository not found.", 404);
+    }
 
     return c.json({ ok: true });
   });

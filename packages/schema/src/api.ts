@@ -4,6 +4,7 @@ import type {
   RepoConfigRecord,
   StatsPayload,
 } from "./schema";
+import type { RecurringFinding } from "./schema-suggestions";
 
 export type AuthSessionUser = {
   githubUserId: number;
@@ -121,3 +122,19 @@ export type {
   SetupCheckDefinitionsResponse,
   SetupChecksResponse,
 } from "./schema-setup-checks";
+
+export type AgentsMdSuggestionKind = "suppress_convention" | "prevent_bug";
+
+export type AgentsMdSuggestion = RecurringFinding & {
+  suggestionKind: AgentsMdSuggestionKind;
+  targetDirectory: string | null;
+  suggestedMarkdown: string;
+};
+
+export type RecurringFindingsResponse = {
+  suggestions: AgentsMdSuggestion[];
+};
+
+export type DismissRecurringFindingResponse = {
+  ok: boolean;
+};

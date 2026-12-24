@@ -1,10 +1,12 @@
 import type {
   AccountResponse,
   AuthSessionResponse,
+  DismissRecurringFindingResponse,
   JobDetailResponse,
   JobDiffsResponse,
   JobsResponse,
   ModelConfigsResponse,
+  RecurringFindingsResponse,
   RepoConfigResponse,
   RepoConfigsResponse,
   RetryJobResponse,
@@ -282,6 +284,40 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify(config),
+      },
+    );
+  },
+  getRecurringFindings(
+    owner: string,
+    repo: string,
+    params: {
+      days?: number;
+      minOccurrences?: number;
+      minPrs?: number;
+      limit?: number;
+    } = {},
+  ) {
+    const searchParams = new URLSearchParams();
+    if (params.days !== undefined) searchParams.set("days", String(params.days));
+    if (params.minOccurrences !== undefined) {
+      searchParams.set("minOccurrences", String(params.minOccurrences));
+    }
+    if (params.minPrs !== undefined) {
+      searchParams.set("minPrs", String(params.minPrs));
+    }
+    if (params.limit !== undefined) {
+      searchParams.set("limit", String(params.limit));
+    }
+    const query = searchParams.toString();
+    return request<RecurringFindingsResponse>(
+      `/api/repos/${pathSegment(owner)}/${pathSegment(repo)}/recurring-findings${query ? `?${query}` : ""}`,
+    );
+  },
+  dismissRecurringFinding(owner: string, repo: string, clusterKey: string) {
+    return request<DismissRecurringFindingResponse>(
+      `/api/repos/${pathSegment(owner)}/${pathSegment(repo)}/recurring-findings/${pathSegment(clusterKey)}/dismiss`,
+      {
+        method: "POST",
       },
     );
   },
