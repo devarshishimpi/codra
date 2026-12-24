@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { ButtonProps } from "@codraoss/ui";
 import { UpdatesEmailPrompt } from "@client/components/shared/updates-email-prompt";
+import { githubPullUrl } from "@client/lib/job-format";
 import { AuthorChip, VerdictPill } from "./job-chips";
 import { formatAbsoluteDate, formatRelativeDate } from "./job-chip-utils";
 import type { JobDetail } from "@codraoss/schema";
@@ -121,6 +122,11 @@ export function JobHeader({
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   const canStop = job.status === "running" || job.status === "queued";
+  const revertedPrUrl = githubPullUrl(
+    job.owner,
+    job.repo,
+    job.revertedByPrNumber,
+  );
 
   return (
     <>
@@ -209,9 +215,9 @@ export function JobHeader({
             </a>
             {job.verdict && <VerdictPill verdict={job.verdict} />}
             {job.outcome === "reverted" &&
-              (job.revertedByPrNumber != null ? (
+              (revertedPrUrl ? (
                 <a
-                  href={`https://github.com/${job.owner}/${job.repo}/pull/${job.revertedByPrNumber}`}
+                  href={revertedPrUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   title={`Reverted by PR #${job.revertedByPrNumber}`}

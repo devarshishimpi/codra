@@ -279,9 +279,33 @@ describe("Frontend UI Flows (JSDOM)", () => {
     expect(prLink.getAttribute("href")).toBe(
       "https://github.com/acme/api/pull/42",
     );
+
+    cleanup();
+
+    const revertedWithoutPr: JobSummary = {
+      ...baseJob,
+      id: "33333333-3333-4333-8333-333333333333",
+      prNumber: 14,
+      prTitle: "Reverted without PR",
+      revertedByPrNumber: null,
+    };
+
+    render(
+      <MemoryRouter>
+        <JobsTable jobs={[revertedWithoutPr]} loading={false} />
+      </MemoryRouter>,
+    );
+
+    const plainBadges = screen.getAllByText("Reverted");
+    expect(plainBadges).toHaveLength(2);
+    for (const el of plainBadges) {
+      expect(el.closest("a[href*='github.com']")).toBeNull();
+      expect(el.closest("[title]")?.getAttribute("title")).toBe("Reverted");
+    }
+    expect(screen.queryByRole("link", { name: "Reverted" })).toBeNull();
   });
 
-  it("renders a Reverted badge with PR link in JobHeader when reverted", async () => {
+  it("renders a Reverted badge with PR link in JobHeader when reverted, and plain badge when revertedByPrNumber is null", async () => {
     const revertedJob: JobDetail = {
       id: "11111111-1111-4111-8111-111111111111",
       owner: "acme",
@@ -340,6 +364,31 @@ describe("Frontend UI Flows (JSDOM)", () => {
     expect(badgeLink.getAttribute("title")).toBe("Reverted by PR #77");
     await waitFor(() => {
       expect(api.getUpdatesEmailStatus).toHaveBeenCalled();
+    });
+
+    cleanup();
+
+    render(
+      <MemoryRouter>
+        <JobHeader
+          job={{ ...revertedJob, revertedByPrNumber: null }}
+          isRerunning={false}
+          isStopping={false}
+          isDeleting={false}
+          onRerun={vi.fn()}
+          onStop={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const plainBadge = screen.getByText("Reverted");
+    expect(plainBadge.closest("a")).toBeNull();
+    expect(plainBadge.closest("[title]")?.getAttribute("title")).toBe(
+      "Reverted",
+    );
+    await waitFor(() => {
+      expect(api.getUpdatesEmailStatus).toHaveBeenCalledTimes(2);
     });
   });
 });

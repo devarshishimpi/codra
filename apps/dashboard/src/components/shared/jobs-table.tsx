@@ -17,6 +17,7 @@ import { formatDateTime } from "@client/lib/timezone";
 import {
   STATUS_DOT,
   formatRelativeDate,
+  githubPullUrl,
   jobDuration,
   statusLabel,
 } from "@client/lib/job-format";
@@ -115,15 +116,20 @@ function RevertedBadge({
 }) {
   if (job.outcome !== "reverted") return null;
 
+  const prUrl = linkable
+    ? githubPullUrl(job.owner, job.repo, job.revertedByPrNumber)
+    : null;
   const tooltip =
-    job.revertedByPrNumber != null
+    job.revertedByPrNumber != null &&
+    Number.isInteger(job.revertedByPrNumber) &&
+    job.revertedByPrNumber > 0
       ? `Reverted by PR #${job.revertedByPrNumber}`
       : "Reverted";
 
-  if (linkable && job.revertedByPrNumber != null) {
+  if (prUrl) {
     return (
       <a
-        href={`https://github.com/${job.owner}/${job.repo}/pull/${job.revertedByPrNumber}`}
+        href={prUrl}
         target="_blank"
         rel="noopener noreferrer"
         title={tooltip}

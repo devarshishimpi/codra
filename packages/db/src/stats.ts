@@ -101,7 +101,7 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
           COALESCE(SUM(j.total_input_tokens), 0)::int AS input_tokens,
           COALESCE(SUM(j.total_output_tokens), 0)::int AS output_tokens,
           COALESCE(SUM(j.comment_count), 0)::int AS comments,
-          COUNT(*) FILTER (WHERE j.outcome = 'reverted')::int AS reverted_jobs
+          COUNT(j.id) FILTER (WHERE j.status = 'done' AND j.outcome = 'reverted')::int AS reverted_jobs
         FROM buckets bk
         LEFT JOIN jobs j
           ON j.created_at >= now() - ($1::int * interval '1 day')

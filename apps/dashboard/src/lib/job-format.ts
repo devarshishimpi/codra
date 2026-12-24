@@ -56,3 +56,25 @@ export function formatRelativeDate(value: string | Date | null | undefined) {
   if (months < 12) return `${months}mo ago`;
   return `${Math.floor(months / 12)}y ago`;
 }
+
+/**
+ * Builds a GitHub pull request URL when owner, repo, and PR number are valid,
+ * returning null otherwise so callers fall back to non-link badges.
+ */
+export function githubPullUrl(
+  owner: string,
+  repo: string,
+  prNumber: number | null | undefined,
+): string | null {
+  if (
+    typeof prNumber !== "number" ||
+    !Number.isInteger(prNumber) ||
+    prNumber <= 0
+  ) {
+    return null;
+  }
+  const cleanOwner = owner.trim();
+  const cleanRepo = repo.trim();
+  if (!cleanOwner || !cleanRepo) return null;
+  return `https://github.com/${encodeURIComponent(cleanOwner)}/${encodeURIComponent(cleanRepo)}/pull/${prNumber}`;
+}

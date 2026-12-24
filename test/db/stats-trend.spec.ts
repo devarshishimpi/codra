@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getStats, trendBucketDays } from "@codraoss/db/stats";
-import { completeJob, insertJob, markJobReverted } from "@codraoss/db/jobs";
+import {
+  completeJob,
+  failJob,
+  insertJob,
+  markJobReverted,
+} from "@codraoss/db/jobs";
 import * as dbClient from "@codraoss/db/client";
 import * as fileReviews from "@codraoss/db/file-reviews";
 import { statsSchema } from "@codraoss/schema";
@@ -83,7 +88,7 @@ describe("stats revert rate and schema defaults", () => {
   });
 
   it("computes revertRate from revertedJobs / completedJobs and maps trend revertedJobs", async () => {
-    mockGetStatsQueries({
+    const querySpy = mockGetStatsQueries({
       completedJobs: 8,
       revertedJobs: 2,
       totalJobs: 10,
@@ -98,9 +103,14 @@ describe("stats revert rate and schema defaults", () => {
       revertRate: 0.25,
     });
     expect(stats.trend[0]?.revertedJobs).toBe(2);
+
+    const bucketSql = querySpy.mock.calls
+      .map((call) => call[1])
+      .find((sql) => sql.includes("FROM buckets"));
+    expect(bucketSql).toContain("j.status = 'done' AND j.outcome = 'reverted'");
   });
 
-  it("defaults trend revertedJobs to 0 in statsSchema", () => {
+  it("defaults reverts and trend revertedJobs when omitted in statsSchema.parse", () => {
     const parsed = statsSchema.parse({
       totals: { jobs: 1, inputTokens: 10, outputTokens: 5, comments: 0 },
       trend: [
@@ -114,7 +124,6 @@ describe("stats revert rate and schema defaults", () => {
         },
       ],
       trendBucketDays: 1,
-      reverts: { revertedJobs: 0, completedJobs: 1, revertRate: 0 },
       verdicts: [],
       models: [],
       topRepos: [],
@@ -130,6 +139,11 @@ describe("stats revert rate and schema defaults", () => {
     });
 
     expect(parsed.trend[0]?.revertedJobs).toBe(0);
+    expect(parsed.reverts).toEqual({
+      revertedJobs: 0,
+      completedJobs: 0,
+      revertRate: null,
+    });
   });
 });
 
@@ -208,6 +222,22 @@ dbDescribe("stats trend bucketing", () => {
     });
     await markJobReverted(env, revertedJob.id, 99);
 
+    const failedRevertedJob = await insertJob(env, {
+      installationId: "123",
+      owner: "test-owner",
+      repo,
+      prNumber: 3,
+      prTitle: "Failed reverted PR",
+      prAuthor: "author",
+      commitSha: sha("a3"),
+      baseSha: sha("b3"),
+      trigger: "auto",
+      headRef: "feat-3",
+      baseRef: "main",
+    });
+    await failJob(env, failedRevertedJob.id, "boom");
+    await markJobReverted(env, failedRevertedJob.id, 100);
+
     const stats = await getStats(env, 7, "UTC");
     expect(stats.reverts.completedJobs).toBeGreaterThanOrEqual(
       before.reverts.completedJobs + 2,
@@ -222,5 +252,8 @@ dbDescribe("stats trend bucketing", () => {
     expect(
       stats.trend.reduce((sum, bucket) => sum + bucket.revertedJobs, 0),
     ).toBeGreaterThanOrEqual(1);
+    expect(stats.reverts.revertedJobs).toBeLessThanOrEqual(
+      stats.reverts.completedJobs,
+    );
   }, 60_000);
 });
