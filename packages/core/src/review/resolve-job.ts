@@ -200,6 +200,10 @@ export async function resolveQueuedJob(
     };
   }
 
+  const isSynchronize =
+    eventName === "change_request" &&
+    (payload as ChangeRequestWebhookPayload).action === "synchronize";
+
   const duplicateJob = await env.jobs.findExistingJobForHead({
     owner: resolved.owner,
     repo: resolved.repo,
@@ -209,10 +213,26 @@ export async function resolveQueuedJob(
   });
   if (duplicateJob) {
     if (duplicateJob.status === "queued" || duplicateJob.status === "running") {
+      let resumedJob = duplicateJob;
+      if (
+        isSynchronize &&
+        !duplicateJob.previousCommitSha &&
+        !hasCompletedStep(duplicateJob, "Preparation") &&
+        duplicateJob.trigger === "auto"
+      ) {
+        const previousCommitSha = await resolveAndPersistPreviousCommitSha(
+          env,
+          duplicateJob,
+          { isSynchronize: true },
+        );
+        if (previousCommitSha) {
+          resumedJob = { ...duplicateJob, previousCommitSha };
+        }
+      }
       logger.info(
         `Resuming duplicate in-flight job ${duplicateJob.id} for ${resolved.owner}/${resolved.repo} PR #${resolved.prNumber}.`,
       );
-      return { job: duplicateJob, phase: message.phase ?? "prepare" };
+      return { job: resumedJob, phase: message.phase ?? "prepare" };
     }
 
     logger.info(
@@ -244,9 +264,6 @@ export async function resolveQueuedJob(
     newJobId: job.id,
   });
 
-  const isSynchronize =
-    eventName === "change_request" &&
-    (payload as ChangeRequestWebhookPayload).action === "synchronize";
   let persistedJob = job;
   if (isSynchronize) {
     const previousCommitSha = await resolveAndPersistPreviousCommitSha(

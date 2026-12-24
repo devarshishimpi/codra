@@ -79,7 +79,7 @@ type ByteaValue = ArrayBuffer | ArrayBufferView | string;
 export function parseOptionalCommitSha(sha?: string | null): Uint8Array | null {
   const trimmed = sha?.trim() ?? "";
   if (!trimmed) return null;
-  if (!/^[0-9a-f]+$/i.test(trimmed) || trimmed.length % 2 !== 0) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(trimmed)) {
     throw new Error(`Invalid commit SHA hex string: ${sha}`);
   }
   return hexToBytes(trimmed);

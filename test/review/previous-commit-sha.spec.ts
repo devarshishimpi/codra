@@ -131,13 +131,24 @@ describe("previousCommitSha schema and DB mapping", () => {
       expect(query.mock.calls[0][1]).toEqual([JOB_UUID, hexToBytes(SHA_1)]);
     }, client);
 
-    await expect(
-      runWithDb(
-        dummyEnv,
-        () => store.setJobPreviousCommitSha(JOB_UUID, "not-hex"),
-        client,
-      ),
-    ).rejects.toThrow(/Invalid commit SHA hex string/);
+    for (const invalidSha of ["not-hex", "deadbeef", "a".repeat(41)]) {
+      await expect(
+        runWithDb(
+          dummyEnv,
+          () => store.setJobPreviousCommitSha(JOB_UUID, invalidSha),
+          client,
+        ),
+      ).rejects.toThrow(/Invalid commit SHA hex string/);
+    }
+
+    const sha256 = "f".repeat(64);
+    await runWithDb(
+      dummyEnv,
+      () => store.setJobPreviousCommitSha(JOB_UUID, sha256),
+      client,
+    );
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1][1]).toEqual([JOB_UUID, hexToBytes(sha256)]);
 
     const insertQuery = vi
       .fn()
@@ -283,6 +294,53 @@ describe("synchronize previousCommitSha resolution in review flow", () => {
     });
     expect(recorded.jobs.get(createdJob.id)?.previousCommitSha).toBe(SHA_1);
     expect(recorded.calls.filter((c) => c === "setJobPreviousCommitSha").length).toBe(callsBefore);
+  });
+
+  it("resolves previousCommitSha when resuming an in-flight duplicate raw webhook job and skips if Preparation is done", async () => {
+    const { runtime, recorded } = createInMemoryRuntime({ noDefaultJob: true });
+    await seedJob(runtime, SHA_1, { done: true });
+
+    const inFlight = await seedJob(runtime, SHA_2);
+    runtime.jobs.findExistingJobForHead = async () => recorded.jobs.get(inFlight.id) ?? null;
+
+    const rawSyncMessage = {
+      deliveryId: "raw-dup-1",
+      eventName: "pull_request",
+      payload: {
+        action: "synchronize",
+        installation: { id: 42 },
+        repository: { owner: { login: "acme" }, name: "widgets" },
+        pull_request: {
+          number: 7, title: "PR", user: { login: "octocat" },
+          head: { sha: SHA_2, ref: "feature" }, base: { sha: BASE_SHA, ref: "main" },
+          draft: false, body: null,
+        },
+      },
+    } as ReviewJobMessage;
+
+    const res = await runReview(runtime, rawSyncMessage);
+    expect(res).toMatchObject({ action: "next_phase", phase: "review", jobId: inFlight.id });
+    expect(recorded.jobs.get(inFlight.id)?.previousCommitSha).toBe(SHA_1);
+
+    // If Preparation is already done on an in-flight duplicate, do not re-resolve.
+    const preparedDup = await seedJob(runtime, SHA_3);
+    const existing = recorded.jobs.get(preparedDup.id)!;
+    recorded.jobs.set(preparedDup.id, {
+      ...existing,
+      status: "running",
+      steps: [{ name: "Preparation", status: "done", startedAt: ISO, finishedAt: ISO }],
+    });
+    runtime.jobs.findExistingJobForHead = async () => recorded.jobs.get(preparedDup.id) ?? null;
+
+    await runReview(runtime, {
+      ...rawSyncMessage,
+      deliveryId: "raw-dup-2",
+      payload: {
+        ...(rawSyncMessage.payload as any),
+        pull_request: { ...(rawSyncMessage.payload as any).pull_request, head: { sha: SHA_3, ref: "feature" } },
+      },
+    } as ReviewJobMessage);
+    expect(recorded.jobs.get(preparedDup.id)?.previousCommitSha).toBeNull();
   });
 
   it("falls back cleanly to null when webhook delivery lookup fails", async () => {

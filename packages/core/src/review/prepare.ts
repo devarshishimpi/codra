@@ -44,21 +44,8 @@ export async function runPreparePhase(
   job: PersistedReviewJob,
   leaseOwner: string,
   github: ReviewGitProvider,
-  options?: { isSynchronize?: boolean },
 ) {
   await env.jobs.updateJobStep(job.id, "Preparation", { status: "running" });
-
-  if (options?.isSynchronize && !job.previousCommitSha) {
-    const previousCommitSha = await resolveAndPersistPreviousCommitSha(
-      env,
-      job,
-      options,
-    );
-    if (previousCommitSha) {
-      job = { ...job, previousCommitSha };
-    }
-  }
-
   const pr = await github.getPullRequest(job.owner, job.repo, job.prNumber);
   const config = (job.configSnapshot ?? defaultRepoConfig) as RepoConfig;
 
