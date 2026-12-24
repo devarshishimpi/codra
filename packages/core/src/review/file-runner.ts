@@ -6,7 +6,10 @@ import {
   scanFileForRuleHits,
   type RuleScanStats,
 } from "../rules/detect";
-import type { RejectedExemplar } from "../prompts/file-review";
+import type {
+  RejectedExemplar,
+  RepoGuidanceEntry,
+} from "../prompts/file-review";
 import type { PullRequestRecord, ReviewModel, ReviewRuntime } from "../ports";
 import { type PersistedReviewJob } from "./phase-control";
 import {
@@ -179,6 +182,7 @@ export async function reviewAndPersistFile(
   rejectedExemplars: readonly RejectedExemplar[] = [],
   changelogExcerpt: string | null = null,
   fileContext: string | null = null,
+  repoGuidance: readonly RepoGuidanceEntry[] = [],
 ) {
   const startedAt = env.clock.now();
   const compactPrompt = (previousReview?.transient_error_count ?? 0) > 0;
@@ -196,6 +200,7 @@ export async function reviewAndPersistFile(
       totalLineCount,
       compactPrompt,
       rejectedExemplars,
+      ...(repoGuidance.length > 0 ? { repoGuidance } : {}),
     };
 
     const response = await model.reviewFile(reviewParams);

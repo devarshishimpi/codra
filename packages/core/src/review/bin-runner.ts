@@ -1,7 +1,11 @@
 import { logger } from "../logger";
 import type { RepoConfig } from "@codraoss/schema";
 import type { FileDiff } from "../diff";
-import { renderFileDiff, type RejectedExemplar } from "../prompts/file-review";
+import {
+  renderFileDiff,
+  type RejectedExemplar,
+  type RepoGuidanceEntry,
+} from "../prompts/file-review";
 import type {
   BulkFileReviewInput,
   PullRequestRecord,
@@ -48,6 +52,7 @@ export async function reviewAndPersistBin(
   resolveFailureModelProvider: () => Promise<string | null>,
   rejectedExemplars: readonly RejectedExemplar[] = [],
   changelogExcerpt: string | null = null,
+  repoGuidance: readonly RepoGuidanceEntry[] = [],
 ): Promise<number> {
   const startedAt = env.clock.now();
 
@@ -88,6 +93,7 @@ export async function reviewAndPersistBin(
       config,
       totalLineCount,
       rejectedExemplars,
+      ...(repoGuidance.length > 0 ? { repoGuidance } : {}),
     });
 
     const reviewed = files.filter((file) =>

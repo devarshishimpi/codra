@@ -4,6 +4,7 @@ import {
   buildFileReviewPrompts,
   buildReviewResponseSchema,
   type RejectedExemplar,
+  type RepoGuidanceEntry,
 } from "@codraoss/core/prompts/file-review";
 import {
   isNonAnswerReview,
@@ -40,6 +41,7 @@ export async function reviewFile(
     totalLineCount: number;
     compactPrompt?: boolean;
     rejectedExemplars?: readonly RejectedExemplar[];
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   },
 ) {
   const configuredLineCap = params.config.review.max_diff_lines_per_file;
@@ -181,6 +183,7 @@ async function reviewFileChunk(
     totalLineCount: number;
     compactPrompt?: boolean;
     rejectedExemplars?: readonly RejectedExemplar[];
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   },
 ) {
   const { systemPrompt, userPrompt } = buildFileReviewPrompts({
@@ -188,6 +191,7 @@ async function reviewFileChunk(
     file: params.file,
     config: params.config.review,
     rejectedExemplars: params.rejectedExemplars,
+    repoGuidance: params.repoGuidance,
   });
 
   const outputBudgetTokens = reviewOutputBudgetTokens({
@@ -267,6 +271,7 @@ export async function reviewFiles(
     config: RepoConfig;
     totalLineCount: number;
     rejectedExemplars?: readonly RejectedExemplar[];
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   },
 ): Promise<BatchReviewOutcome> {
   const { systemPrompt, userPrompt } = buildBatchReviewPrompts({
@@ -276,6 +281,7 @@ export async function reviewFiles(
     changelogExcerpt: params.changelogExcerpt,
     config: params.config.review,
     rejectedExemplars: params.rejectedExemplars,
+    repoGuidance: params.repoGuidance,
   });
 
   // Bin's total lines; a small-file timeout on a 400-line bin kills the whole call.

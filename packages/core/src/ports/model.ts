@@ -4,7 +4,10 @@ import type {
   BatchReviewResult,
   parseFileReviewResponse,
 } from "../model-output";
-import type { RejectedExemplar } from "../prompts/file-review";
+import type {
+  RejectedExemplar,
+  RepoGuidanceEntry,
+} from "../prompts/file-review";
 import type { VerifyCandidate } from "../prompts/verify";
 
 type ParsedFileReview = ReturnType<typeof parseFileReviewResponse>;
@@ -42,6 +45,7 @@ export interface ReviewModel {
     totalLineCount: number;
     compactPrompt?: boolean;
     rejectedExemplars?: readonly RejectedExemplar[];
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   }): Promise<FileReviewOutcome>;
 
   reviewFiles(params: {
@@ -52,6 +56,7 @@ export interface ReviewModel {
     config: RepoConfig;
     totalLineCount: number;
     rejectedExemplars?: readonly RejectedExemplar[];
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   }): Promise<ModelResponse & { batch: BatchReviewResult; userPrompt: string }>;
 
   submitReviewBatch(params: {
@@ -63,6 +68,7 @@ export interface ReviewModel {
     config: RepoConfig;
     totalLineCount: number;
     compactPrompt?: boolean;
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   }): Promise<{ requestId: string; model: string } | null>;
 
   pollReviewBatch(params: {
