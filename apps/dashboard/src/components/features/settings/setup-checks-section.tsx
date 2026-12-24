@@ -106,7 +106,9 @@ function stripPemBlocks(value: string): string {
  */
 export function redactSensitiveText(value: string): string {
   return stripPemBlocks(value)
-    .replace(/:\/\/[^:/@\s]+:[^@\s]+@/g, "://[redacted]@")
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://[redacted]")
+    .replace(/rediss?:\/\/\S+/gi, "redis://[redacted]")
+    .replace(/:\/\/[^/@\s]*:[^@\s]+@/g, "://[redacted]@")
     .replace(/\bBearer\s+[a-zA-Z0-9._~+/=-]{8,}/gi, "Bearer [redacted]")
     .replace(
       /\b(?:sk-[a-zA-Z0-9_-]{8,}|gh[pousr]_[a-zA-Z0-9]{10,}|nvapi-[a-zA-Z0-9_-]{8,}|xai-[a-zA-Z0-9_-]{8,})/g,

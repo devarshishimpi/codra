@@ -11,9 +11,13 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { SetupChecksResponse } from "@codraoss/schema/api";
-import { SetupChecksSection } from "@client/components/features/settings/setup-checks-section";
+import {
+  redactSensitiveText,
+  SetupChecksSection,
+} from "@client/components/features/settings/setup-checks-section";
 import { SettingsPage } from "@client/pages/settings";
 import { api } from "@client/lib/api";
+import * as useCanModule from "@client/hooks/use-can";
 
 vi.mock("@client/lib/api", () => ({
   api: {
@@ -24,67 +28,22 @@ vi.mock("@client/lib/api", () => ({
     getGlobalConfig: vi.fn(),
     getReviewSettings: vi.fn(),
     refreshModelCatalog: vi.fn(),
-    getSetupChecks: vi.fn(),
     runSetupChecks: vi.fn(),
   },
 }));
 
-function makeResponse(
-  overrides: Partial<SetupChecksResponse> = {},
-): SetupChecksResponse {
+function makeResponse(overrides: Partial<SetupChecksResponse> = {}): SetupChecksResponse {
+  const ts = "2026-12-21T20:00:00.000Z";
   return {
     runtime: "node",
-    checkedAt: "2026-12-21T20:00:00.000Z",
+    checkedAt: ts,
     overallStatus: "passed",
     checks: [
-      {
-        id: "github_app",
-        label: "GitHub App",
-        status: "passed",
-        explanation:
-          "GitHub App credentials verified with GitHub API (2 installation(s) accessible).",
-        nextStep: "No action needed.",
-        checkedAt: "2026-12-21T20:00:00.000Z",
-        durationMs: 42,
-      },
-      {
-        id: "webhook",
-        label: "Webhook Delivery",
-        status: "passed",
-        explanation:
-          "Webhook secret is configured and 3 webhook delivery(s) found.",
-        nextStep: "No action needed.",
-        checkedAt: "2026-12-21T20:00:00.000Z",
-        durationMs: 18,
-      },
-      {
-        id: "model_providers",
-        label: "Model Providers",
-        status: "passed",
-        explanation:
-          "Verified credentials for enabled model provider(s): OpenAI.",
-        nextStep: "No action needed.",
-        checkedAt: "2026-12-21T20:00:00.000Z",
-        durationMs: 95,
-      },
-      {
-        id: "queue_worker",
-        label: "Queue & Worker",
-        status: "passed",
-        explanation: "Redis and BullMQ worker are active.",
-        nextStep: "No action needed.",
-        checkedAt: "2026-12-21T20:00:00.000Z",
-        durationMs: 12,
-      },
-      {
-        id: "postgres",
-        label: "PostgreSQL",
-        status: "passed",
-        explanation: "PostgreSQL connection succeeded (9ms).",
-        nextStep: "No action needed.",
-        checkedAt: "2026-12-21T20:00:00.000Z",
-        durationMs: 9,
-      },
+      { id: "github_app", label: "GitHub App", status: "passed", explanation: "GitHub App credentials verified with GitHub API (2 installation(s) accessible).", nextStep: "No action needed.", checkedAt: ts, durationMs: 42 },
+      { id: "webhook", label: "Webhook Delivery", status: "passed", explanation: "Webhook secret is configured and 3 webhook delivery(s) found.", nextStep: "No action needed.", checkedAt: ts, durationMs: 18 },
+      { id: "model_providers", label: "Model Providers", status: "passed", explanation: "Verified credentials for enabled model provider(s): OpenAI.", nextStep: "No action needed.", checkedAt: ts, durationMs: 95 },
+      { id: "queue_worker", label: "Queue & Worker", status: "passed", explanation: "Redis and BullMQ worker are active.", nextStep: "No action needed.", checkedAt: ts, durationMs: 12 },
+      { id: "postgres", label: "PostgreSQL", status: "passed", explanation: "PostgreSQL connection succeeded (9ms).", nextStep: "No action needed.", checkedAt: ts, durationMs: 9 },
     ],
     ...overrides,
   };
@@ -141,7 +100,6 @@ describe("Setup checks UI flow", () => {
     ).toBeDefined();
     expect(screen.getAllByText("Not run")).toHaveLength(5);
     expect(api.runSetupChecks).not.toHaveBeenCalled();
-    expect(api.getSetupChecks).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /run setup checks/i }));
 
@@ -389,5 +347,67 @@ describe("Setup checks UI flow", () => {
     expect(init.body).toBe(JSON.stringify({ checks: ["postgres"] }));
     const headers = new Headers(init.headers);
     expect(headers.get("x-requested-with")).toBe("XMLHttpRequest");
+  });
+
+  it("disables setup checks when permission is denied and renders empty-checks and invalid-timestamp fallbacks", async () => {
+    const canSpy = vi.spyOn(useCanModule, "useCan").mockReturnValue(false);
+
+    const { unmount } = render(<SetupChecksSection />);
+    expect(
+      screen.getByText(
+        "Your account does not have permission to run setup checks.",
+      ),
+    ).toBeDefined();
+    const disabledBtn = screen.getByRole("button", {
+      name: /run setup checks/i,
+    }) as HTMLButtonElement;
+    expect(disabledBtn.disabled).toBe(true);
+    fireEvent.click(disabledBtn);
+    expect(api.runSetupChecks).not.toHaveBeenCalled();
+
+    unmount();
+    canSpy.mockReturnValue(true);
+
+    vi.mocked(api.runSetupChecks).mockResolvedValue(
+      makeResponse({
+        checkedAt: "not-a-timestamp",
+        checks: [],
+      }),
+    );
+
+    render(<SetupChecksSection />);
+    fireEvent.click(screen.getByRole("button", { name: /run setup checks/i }));
+
+    expect(
+      await screen.findByText("No dependency checks were returned by the server."),
+    ).toBeDefined();
+    expect(screen.getByText(/Checked at not-a-timestamp/)).toBeDefined();
+  });
+
+  it("redacts empty-username Redis/Postgres URLs, bearer tokens, API keys, and PEM blocks", () => {
+    const scrubbed = redactSensitiveText(
+      [
+        "redis://:secret-pass@cache.internal:6379/0",
+        "postgresql://admin:pw123@db.internal:5432/codra",
+        "https://user:pass@proxy.internal/path",
+        "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        "ghp_1234567890abcdef nvapi-12345678 xai-abcdef1234",
+        "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----",
+      ].join(" "),
+    );
+
+    expect(scrubbed).not.toContain("secret-pass");
+    expect(scrubbed).not.toContain("cache.internal");
+    expect(scrubbed).not.toContain("pw123");
+    expect(scrubbed).not.toContain("db.internal");
+    expect(scrubbed).not.toContain("user:pass");
+    expect(scrubbed).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(scrubbed).not.toContain("ghp_1234567890abcdef");
+    expect(scrubbed).not.toContain("nvapi-12345678");
+    expect(scrubbed).not.toContain("xai-abcdef1234");
+    expect(scrubbed).not.toContain("abc123");
+    expect(scrubbed).toContain("redis://[redacted]");
+    expect(scrubbed).toContain("postgres://[redacted]");
+    expect(scrubbed).toContain("Bearer [redacted]");
   });
 });

@@ -8,7 +8,6 @@ import type {
   RepoConfigResponse,
   RepoConfigsResponse,
   RetryJobResponse,
-  SetupCheckDefinitionsResponse,
   SetupChecksResponse,
   StatsResponse,
   SyncReposResponse,
@@ -334,9 +333,6 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(settings),
     });
-  },
-  getSetupChecks() {
-    return request<SetupCheckDefinitionsResponse>("/api/setup-checks");
   },
   runSetupChecks(checks?: SetupCheckId[]) {
     return request<SetupChecksResponse>("/api/setup-checks", {
