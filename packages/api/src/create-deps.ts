@@ -69,6 +69,7 @@ import * as dbRepoConfigs from "@codraoss/db/repo-configs";
 import * as dbAppSettings from "@codraoss/db/app-settings";
 import * as dbStats from "@codraoss/db/stats";
 import * as dbWebhookDeliveries from "@codraoss/db/webhook-deliveries";
+import * as dbRecurringFindings from "@codraoss/db/recurring-findings";
 
 import {
   GitHubClient,
@@ -129,6 +130,7 @@ export function createSharedApiDeps(p: PlatformDeps): ApiRouterDeps {
       appSettings: dbAppSettings,
       stats: dbStats,
       webhookDeliveries: dbWebhookDeliveries,
+      recurringFindings: dbRecurringFindings,
     },
     gitProvider: {
       getAppInstallationUrl: async () =>

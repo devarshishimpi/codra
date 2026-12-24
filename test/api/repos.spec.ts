@@ -246,4 +246,99 @@ describe("Dashboard API: repositories and repo config", () => {
       ],
     });
   });
+
+  it("enforces permissions, validates query params, and returns AGENTS.md suggestions on GET recurring-findings", async () => {
+    const getRecurringFindings = vi.fn().mockResolvedValue([
+      {
+        clusterKey: "missing_await:missing await on fetch",
+        claimType: "missing_await",
+        normalizedTitle: "missing await on fetch",
+        exampleTitles: ["Missing await on fetch"],
+        examplePaths: ["packages/api/src/a.ts", "packages/api/src/b.ts"],
+        occurrenceCount: 6,
+        distinctPrCount: 4,
+        markedRightCount: 1,
+        markedWrongCount: 3,
+        falsePositiveRate: 0.75,
+        firstSeenAt: "2026-12-01T00:00:00.000Z",
+        lastSeenAt: "2026-12-15T00:00:00.000Z",
+      },
+    ]);
+    const baseDeps = (createTestEnv() as any).deps;
+    const env = createTestEnv({}, {
+      repositories: { ...baseDeps.repositories, recurringFindings: { ...baseDeps.repositories.recurringFindings, getRecurringFindings } },
+      authz: {
+        authorize: async ({ action, resource }) =>
+          action === "repos.read" && resource?.id === "acme/blocked"
+            ? { allowed: false, reason: "forbidden repo" }
+            : { allowed: true },
+      },
+    });
+    const token = await getAuthCookie(env);
+    const headers = { Cookie: `codra_session=${token}` };
+
+    expect((await app.request("/api/repos/acme/web/recurring-findings", {}, env)).status).toBe(401);
+    expect((await app.request("/api/repos/acme/blocked/recurring-findings", { headers }, env)).status).toBe(403);
+    for (const q of ["days=invalid", "days=0", "days=366", "minOccurrences=1001", "minPrs=0", "limit=101"]) {
+      expect((await app.request(`/api/repos/acme/web/recurring-findings?${q}`, { headers }, env)).status).toBe(400);
+    }
+
+    const defaultRes = await app.request("/api/repos/acme/web/recurring-findings", { headers }, env);
+    expect(defaultRes.status).toBe(200);
+    expect(getRecurringFindings).toHaveBeenCalledWith(expect.anything(), {
+      owner: "acme", repo: "web", days: 30, minOccurrences: 3, minPrs: 2,
+    });
+    const body = (await defaultRes.json()) as { suggestions: any[] };
+    expect(body.suggestions[0]).toMatchObject({
+      clusterKey: "missing_await:missing await on fetch",
+      suggestionKind: "suppress_convention",
+      targetDirectory: "packages/api/src",
+    });
+    expect(body.suggestions[0].suggestedMarkdown).toContain("packages/api/src/");
+
+    const customRes = await app.request("/api/repos/acme/web/recurring-findings?days=14&minOccurrences=5&minPrs=3&limit=10", { headers }, env);
+    expect(customRes.status).toBe(200);
+    expect(getRecurringFindings).toHaveBeenLastCalledWith(expect.anything(), {
+      owner: "acme", repo: "web", days: 14, minOccurrences: 5, minPrs: 3, limit: 10,
+    });
+  });
+
+  it("enforces repos.config.write, CSRF, and clusterKey validation on POST dismiss", async () => {
+    const dismissRecurringFinding = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const baseDeps = (createTestEnv() as any).deps;
+    const env = createTestEnv({}, {
+      repositories: { ...baseDeps.repositories, recurringFindings: { ...baseDeps.repositories.recurringFindings, dismissRecurringFinding } },
+      authz: {
+        authorize: async ({ action, resource }) =>
+          action === "repos.config.write" && resource?.id === "acme/readonly"
+            ? { allowed: false, reason: "read only" }
+            : { allowed: true },
+      },
+    });
+    const token = await getAuthCookie(env, "devarshishimpi", 42);
+    const encodedKey = encodeURIComponent("missing_await:missing await on fetch");
+    const csrfHeaders = { Cookie: `codra_session=${token}`, "x-requested-with": "XMLHttpRequest", "content-type": "application/json" };
+
+    expect((await app.request("/api/repos/acme/web/recurring-findings/dismiss", { method: "POST", headers: { Cookie: `codra_session=${token}` } }, env)).status).toBe(403);
+    expect((await app.request("/api/repos/acme/readonly/recurring-findings/dismiss", { method: "POST", headers: csrfHeaders, body: JSON.stringify({ clusterKey: "missing_await:test" }) }, env)).status).toBe(403);
+
+    const bodyOk = await app.request("/api/repos/acme/web/recurring-findings/dismiss", {
+      method: "POST", headers: csrfHeaders, body: JSON.stringify({ clusterKey: "other:path/with/slash" }),
+    }, env);
+    expect(bodyOk.status).toBe(200);
+    expect(await bodyOk.json()).toEqual({ ok: true });
+    expect(dismissRecurringFinding).toHaveBeenCalledWith(expect.anything(), {
+      owner: "acme", repo: "web", clusterKey: "other:path/with/slash", dismissedBy: 42,
+    });
+
+    for (const badBody of [{ clusterKey: "" }, { clusterKey: "x".repeat(513) }]) {
+      expect((await app.request("/api/repos/acme/web/recurring-findings/dismiss", { method: "POST", headers: csrfHeaders, body: JSON.stringify(badBody) }, env)).status).toBe(400);
+    }
+    expect((await app.request(`/api/repos/acme/web/recurring-findings/${encodeURIComponent("other:a/b")}/dismiss`, { method: "POST", headers: csrfHeaders }, env)).status).toBe(400);
+    expect((await app.request(`/api/repos/acme/web/recurring-findings/${"x".repeat(513)}/dismiss`, { method: "POST", headers: csrfHeaders }, env)).status).toBe(400);
+
+    const paramOk = await app.request(`/api/repos/acme/web/recurring-findings/${encodedKey}/dismiss`, { method: "POST", headers: csrfHeaders }, env);
+    expect(paramOk.status).toBe(200);
+    expect((await app.request(`/api/repos/acme/missing/recurring-findings/${encodedKey}/dismiss`, { method: "POST", headers: csrfHeaders }, env)).status).toBe(404);
+  });
 });

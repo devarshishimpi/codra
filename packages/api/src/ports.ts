@@ -17,6 +17,7 @@ import type * as dbRepoConfigs from "@codraoss/db/repo-configs";
 import type * as dbAppSettings from "@codraoss/db/app-settings";
 import type * as dbStats from "@codraoss/db/stats";
 import type * as dbWebhookDeliveries from "@codraoss/db/webhook-deliveries";
+import type * as dbRecurringFindings from "@codraoss/db/recurring-findings";
 
 export interface RepositoriesPort {
   accounts: typeof dbAccounts;
@@ -28,6 +29,7 @@ export interface RepositoriesPort {
   appSettings: typeof dbAppSettings;
   stats: typeof dbStats;
   webhookDeliveries: typeof dbWebhookDeliveries;
+  recurringFindings: typeof dbRecurringFindings;
 }
 
 export interface ConfigPort {
