@@ -1,4 +1,5 @@
 import { GitHubClient } from "./client";
+import { resolveReviewThread } from "./review-resolve-threads";
 import type { ReviewComment } from "./types";
 
 export type AppBindingsConfig = {
@@ -146,5 +147,15 @@ export class GitHubService {
     label: string,
   ) {
     return this.client.removeIssueLabel(owner, repo, prNumber, label);
+  }
+
+  async resolveReviewThread(threadNodeId: string): Promise<void> {
+    return resolveReviewThread(
+      {
+        graphql: (query, variables, options) =>
+          this.client.graphql(query, variables, options),
+      },
+      threadNodeId,
+    );
   }
 }

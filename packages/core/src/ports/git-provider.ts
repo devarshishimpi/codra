@@ -105,6 +105,8 @@ export interface ReviewGitProvider {
     prNumber: number,
     labels: string[],
   ): Promise<unknown>;
+  /** Optional: resolves a pull request review thread by its GraphQL node ID. */
+  resolveReviewThread?(threadNodeId: string): Promise<void>;
 }
 
 import type { TokenTracker } from "../token-tracker";

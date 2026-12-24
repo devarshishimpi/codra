@@ -154,6 +154,114 @@ export async function getPostedThreadsForPullRequest(
   );
 }
 
+/** Resolved feedback already recorded in `comment_feedback` for the job's repository and PR. */
+export async function getResolvedThreadFeedback(
+  env: DbEnv,
+  jobId: string,
+): Promise<
+  Array<{
+    fingerprint: string | null;
+    fingerprint_v2: string | null;
+    anchor_hash: string | null;
+  }>
+> {
+  return queryRows(
+    env,
+    `
+      WITH me AS (
+        SELECT repository_id, pr_number FROM jobs WHERE id = $1::uuid
+      )
+      SELECT DISTINCT
+        cf.fingerprint,
+        cf.fingerprint_v2,
+        cf.anchor_hash
+      FROM me
+      JOIN comment_feedback cf
+        ON cf.repository_id = me.repository_id
+      WHERE cf.outcome = 'resolved'
+        AND cf.pr_number = me.pr_number
+        AND (cf.fingerprint IS NOT NULL OR cf.fingerprint_v2 IS NOT NULL)
+    `,
+    [jobId],
+  );
+}
+
+/** Records auto-resolved thread outcomes in `comment_feedback` without duplicating existing resolved rows. */
+export async function recordResolvedThreadFeedback(
+  env: DbEnv,
+  jobId: string,
+  entries: Array<{
+    fingerprint: string;
+    fingerprintV2?: string | null;
+    anchorHash: string | null;
+  }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+
+  const deduped = new Map<
+    string,
+    { fingerprint: string; fingerprintV2: string | null; anchorHash: string | null }
+  >();
+  for (const entry of entries) {
+    const key = `${entry.fingerprint}\u0000${entry.anchorHash ?? ""}`;
+    if (!deduped.has(key)) {
+      deduped.set(key, {
+        fingerprint: entry.fingerprint,
+        fingerprintV2: entry.fingerprintV2 ?? null,
+        anchorHash: entry.anchorHash ?? null,
+      });
+    }
+  }
+  const uniqueEntries = [...deduped.values()];
+
+  await queryRows(
+    env,
+    `
+      WITH me AS (
+        SELECT repository_id, pr_number FROM jobs WHERE id = $1::uuid
+      )
+      INSERT INTO comment_feedback (
+        repository_id,
+        pr_number,
+        fingerprint,
+        anchor_hash,
+        github_comment_id,
+        outcome,
+        source,
+        job_id,
+        fingerprint_v2
+      )
+      SELECT
+        me.repository_id,
+        me.pr_number,
+        t.fingerprint,
+        t.anchor_hash,
+        NULL,
+        'resolved',
+        'auto_resolve',
+        $1::uuid,
+        t.fingerprint_v2
+      FROM me
+      CROSS JOIN UNNEST($2::text[], $3::text[], $4::text[]) AS t(fingerprint, anchor_hash, fingerprint_v2)
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM comment_feedback cf
+        WHERE cf.repository_id = me.repository_id
+          AND cf.pr_number IS NOT DISTINCT FROM me.pr_number
+          AND cf.outcome = 'resolved'
+          AND cf.fingerprint = t.fingerprint
+          AND cf.anchor_hash IS NOT DISTINCT FROM t.anchor_hash
+      )
+    `,
+    [
+      jobId,
+      uniqueEntries.map((e) => e.fingerprint),
+      uniqueEntries.map((e) => e.anchorHash),
+      uniqueEntries.map((e) => e.fingerprintV2),
+    ],
+  );
+}
+
 // `posted = false` alone conflates the severity/confidence gates, suppression, dedupe, the verifier, and the max_comments cap, so attribution must be recorded where the decision is made.
 export async function markCommentDispositions(
   env: DbEnv,
