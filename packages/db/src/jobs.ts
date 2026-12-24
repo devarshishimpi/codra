@@ -9,7 +9,7 @@ import {
 } from "@codraoss/schema";
 import { getOrCreateRepository } from "./repositories";
 import { reviewCommentJsonObject } from "./review-comment-sql";
-import { type JobRow, bytesToHex, mapJob } from "./jobs-mapping";
+import { type JobRow, bytesToHex, mapJob, parseOptionalCommitSha } from "./jobs-mapping";
 import { markSystemActive } from "./jobs-activity";
 
 type JobDetailRow = JobRow & {
@@ -76,6 +76,7 @@ export async function insertJob(
     prAuthor: string | null;
     commitSha: string;
     baseSha: string;
+    previousCommitSha?: string | null;
     trigger: "auto" | "mention" | "retry";
     headRef: string | null;
     baseRef: string | null;
@@ -94,29 +95,13 @@ export async function insertJob(
     `
       WITH inserted AS (
         INSERT INTO jobs (
-          repository_id,
-          pr_number,
-          pr_title,
-          pr_author,
-          commit_sha,
-          base_sha,
-          trigger,
-          status,
-          config_snapshot,
-          head_ref,
-          base_ref,
-          retry_of_job_id,
-          review_round
+          repository_id, pr_number, pr_title, pr_author,
+          commit_sha, base_sha, previous_commit_sha, trigger,
+          status, config_snapshot, head_ref, base_ref, retry_of_job_id, review_round
         )
         VALUES (
-          $1, $2, $3, $4, $5, $6, $7, 'queued', $8::text::jsonb, $9, $10, $11::uuid,
-          (
-            SELECT COUNT(*)::int + 1
-            FROM jobs
-            WHERE repository_id = $1
-              AND pr_number = $2
-              AND status IN ('done', 'failed')
-          )
+          $1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9::text::jsonb, $10, $11, $12::uuid,
+          (SELECT COUNT(*)::int + 1 FROM jobs WHERE repository_id = $1 AND pr_number = $2 AND status IN ('done', 'failed'))
         )
         RETURNING *
       )
@@ -125,22 +110,51 @@ export async function insertJob(
       JOIN repositories r ON i.repository_id = r.id
     `,
     [
-      repositoryId,
-      input.prNumber,
-      input.prTitle,
-      input.prAuthor,
-      hexToBytes(input.commitSha),
-      hexToBytes(input.baseSha),
-      input.trigger,
+      repositoryId, input.prNumber, input.prTitle, input.prAuthor,
+      hexToBytes(input.commitSha), hexToBytes(input.baseSha),
+      parseOptionalCommitSha(input.previousCommitSha), input.trigger,
       JSON.stringify(input.configSnapshot ?? defaultRepoConfig),
-      input.headRef,
-      input.baseRef,
-      input.retryOfJobId ?? null,
+      input.headRef, input.baseRef, input.retryOfJobId ?? null,
     ],
   );
 
   await markSystemActive(env);
   return mapJob(row);
+}
+
+export async function findPreviousCompletedCommitSha(
+  env: DbEnv,
+  input: { owner: string; repo: string; prNumber: number; excludeJobId?: string | null },
+): Promise<string | null> {
+  const [row] = await queryRows<{ status: JobRow["status"]; commit_sha: JobRow["commit_sha"] }>(
+    env,
+    `
+      SELECT j.status, j.commit_sha
+      FROM jobs j
+      JOIN repositories r ON j.repository_id = r.id
+      WHERE r.owner = $1 AND r.repo = $2 AND j.pr_number = $3
+        AND ($4::uuid IS NULL OR j.id <> $4::uuid)
+      ORDER BY j.created_at DESC, j.id DESC
+      LIMIT 1
+    `,
+    [input.owner, input.repo, input.prNumber, input.excludeJobId ?? null],
+  );
+  if (!row || row.status !== "done") return null;
+  return bytesToHex(row.commit_sha) || null;
+}
+
+export async function setJobPreviousCommitSha(
+  env: DbEnv,
+  jobId: string,
+  previousCommitSha: string | null,
+): Promise<void> {
+  const bytes = parseOptionalCommitSha(previousCommitSha);
+  if (!bytes) return;
+  await queryRows(
+    env,
+    `UPDATE jobs SET previous_commit_sha = $2 WHERE id = $1 AND status IN ('queued', 'running') AND previous_commit_sha IS NULL`,
+    [jobId, bytes],
+  );
 }
 
 export async function listJobs(
@@ -359,11 +373,8 @@ export async function findExistingJobForHead(
       LIMIT 1
     `,
     [
-      input.owner,
-      input.repo,
-      input.prNumber,
-      hexToBytes(input.commitSha),
-      input.trigger,
+      input.owner, input.repo, input.prNumber,
+      hexToBytes(input.commitSha), input.trigger,
     ],
   );
 

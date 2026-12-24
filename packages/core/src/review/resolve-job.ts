@@ -5,11 +5,40 @@ import type {
 } from "@codraoss/schema/webhook";
 import { logger } from "../logger";
 import type { ReviewRuntime } from "../ports";
-import type { PersistedReviewJob } from "./phase-control";
+import {
+  type PersistedReviewJob,
+  hasCompletedStep,
+} from "./phase-control";
+import { resolveAndPersistPreviousCommitSha } from "./prepare";
 import { extractReviewRequest } from "./request";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function isSynchronizeDelivery(
+  env: Pick<ReviewRuntime, "webhooks">,
+  deliveryId: string,
+): Promise<boolean> {
+  try {
+    const delivery = await env.webhooks.getWebhookDelivery(deliveryId);
+    if (!delivery) return false;
+    const normalized = env.webhooks.normalizePayload(
+      delivery.event_name,
+      delivery.payload,
+    );
+    return (
+      normalized?.eventName === "change_request" &&
+      (normalized.payload as ChangeRequestWebhookPayload).action ===
+        "synchronize"
+    );
+  } catch (error) {
+    logger.warn(
+      `Failed to inspect webhook delivery ${deliveryId} for synchronize detection`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return false;
+  }
 }
 
 export async function resolveQueuedJob(
@@ -21,9 +50,32 @@ export async function resolveQueuedJob(
 } | null> {
   if (message.jobId) {
     const row = await env.jobs.getJobForProcessing(message.jobId);
-    return row
-      ? { job: env.jobs.mapJob(row), phase: message.phase ?? "review" }
-      : null;
+    if (!row) return null;
+
+    let job = env.jobs.mapJob(row);
+    const phase = message.phase ?? "review";
+
+    if (
+      (job.status === "queued" || job.status === "running") &&
+      !hasCompletedStep(job, "Preparation") &&
+      job.trigger === "auto" &&
+      !job.previousCommitSha &&
+      message.deliveryId
+    ) {
+      const isSynchronize = await isSynchronizeDelivery(env, message.deliveryId);
+      if (isSynchronize) {
+        const previousCommitSha = await resolveAndPersistPreviousCommitSha(
+          env,
+          job,
+          { isSynchronize: true },
+        );
+        if (previousCommitSha) {
+          job = { ...job, previousCommitSha };
+        }
+      }
+    }
+
+    return { job, phase };
   }
 
   if (!message.eventName) {
@@ -192,5 +244,20 @@ export async function resolveQueuedJob(
     newJobId: job.id,
   });
 
-  return { job, phase: "prepare" };
+  const isSynchronize =
+    eventName === "change_request" &&
+    (payload as ChangeRequestWebhookPayload).action === "synchronize";
+  let persistedJob = job;
+  if (isSynchronize) {
+    const previousCommitSha = await resolveAndPersistPreviousCommitSha(
+      env,
+      job,
+      { isSynchronize: true },
+    );
+    if (previousCommitSha) {
+      persistedJob = { ...job, previousCommitSha };
+    }
+  }
+
+  return { job: persistedJob, phase: "prepare" };
 }

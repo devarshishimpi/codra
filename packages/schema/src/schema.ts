@@ -241,6 +241,7 @@ export const jobSummarySchema = z.object({
   prTitle: z.string().nullable(),
   prAuthor: z.string().nullable(),
   commitSha: z.string(),
+  previousCommitSha: z.string().nullable().optional(),
   trigger: z.enum(reviewTriggers),
   status: z.enum(jobStatuses),
   verdict: z.enum(reviewVerdicts).nullable(),
