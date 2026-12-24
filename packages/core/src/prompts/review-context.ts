@@ -159,15 +159,109 @@ function inferScope(entry: RepoGuidanceEntry): string {
   return lastSlash <= 0 ? "repository root" : normalized.slice(0, lastSlash);
 }
 
-// Neutralize prompt-structure tags and batch-splitting markers inside untrusted repository text.
+function isAsciiWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0b ||
+    code === 0x0c
+  );
+}
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x5f
+  );
+}
+
+function matchesAsciiInsensitive(
+  content: string,
+  start: number,
+  target: string,
+): boolean {
+  if (start + target.length > content.length) return false;
+  for (let k = 0; k < target.length; k++) {
+    const ch = content.charCodeAt(start + k);
+    const lower = ch >= 0x41 && ch <= 0x5a ? ch + 32 : ch;
+    if (lower !== target.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+function matchesTagPrefix(content: string, start: number, tag: string): boolean {
+  if (!matchesAsciiInsensitive(content, start, tag)) return false;
+  const after = start + tag.length;
+  return after === content.length || !isWordCharCode(content.charCodeAt(after));
+}
+
+// Neutralize prompt-structure tags and batch-splitting markers inside untrusted repository text in O(n) time.
 function sanitizeGuidanceContent(content: string): string {
-  return content
-    .replace(
-      /<(\s*\/?\s*(?:untrusted_repository_guidance|guidance_file)\b)/gi,
-      "&lt;$1",
-    )
-    .replace(/=====\s*FILE\s+/g, "===== [FILE] ")
-    .replace(/^\s*Language:/gim, "Guidance-Language:");
+  const n = content.length;
+  let out = "";
+  let lastCopied = 0;
+  let i = 0;
+
+  while (i < n) {
+    const ch = content.charCodeAt(i);
+
+    if (i === 0 || content.charCodeAt(i - 1) === 0x0a) {
+      let j = i;
+      while (
+        j < n &&
+        (content.charCodeAt(j) === 0x20 || content.charCodeAt(j) === 0x09)
+      ) {
+        j++;
+      }
+      if (matchesAsciiInsensitive(content, j, "language:")) {
+        out += content.slice(lastCopied, i) + "Guidance-Language:";
+        i = j + 9;
+        lastCopied = i;
+        continue;
+      }
+    }
+
+    if (ch === 0x3c) {
+      let j = i + 1;
+      while (j < n && isAsciiWhitespace(content.charCodeAt(j))) j++;
+      if (j < n && content.charCodeAt(j) === 0x2f) {
+        j++;
+        while (j < n && isAsciiWhitespace(content.charCodeAt(j))) j++;
+      }
+      if (
+        matchesTagPrefix(content, j, "untrusted_repository_guidance") ||
+        matchesTagPrefix(content, j, "guidance_file")
+      ) {
+        out += content.slice(lastCopied, i) + "&lt;";
+        i++;
+        lastCopied = i;
+        continue;
+      }
+    }
+
+    if (ch === 0x3d && content.startsWith("=====", i)) {
+      let j = i + 5;
+      while (j < n && isAsciiWhitespace(content.charCodeAt(j))) j++;
+      if (content.startsWith("FILE", j)) {
+        let k = j + 4;
+        while (k < n && isAsciiWhitespace(content.charCodeAt(k))) k++;
+        if (k > j + 4) {
+          out += content.slice(lastCopied, i) + "===== [FILE] ";
+          i = k;
+          lastCopied = i;
+          continue;
+        }
+      }
+    }
+
+    i++;
+  }
+
+  return lastCopied === 0 ? content : out + content.slice(lastCopied);
 }
 
 export function renderRepoGuidanceBlock(
