@@ -1,11 +1,16 @@
 import { logger } from "../logger";
 import type { ReviewGitProvider } from "../ports";
+import {
+  DEFAULT_PROMPT_GUIDANCE_FILE_CHARS,
+  DEFAULT_PROMPT_GUIDANCE_TOTAL_CHARS,
+  renderRepoGuidanceBlock,
+} from "../prompts/review-context";
 
 export const GUIDANCE_FILENAMES = ["AGENTS.md", "CODRA.md"] as const;
 export type GuidanceFilename = (typeof GUIDANCE_FILENAMES)[number];
 
-export const DEFAULT_MAX_GUIDANCE_FILE_CHARS = 8_000;
-export const DEFAULT_MAX_GUIDANCE_TOTAL_CHARS = 16_000;
+export const DEFAULT_MAX_GUIDANCE_FILE_CHARS = DEFAULT_PROMPT_GUIDANCE_FILE_CHARS;
+export const DEFAULT_MAX_GUIDANCE_TOTAL_CHARS = DEFAULT_PROMPT_GUIDANCE_TOTAL_CHARS;
 export const DEFAULT_MAX_GUIDANCE_REQUESTS = 20;
 export const MAX_GUIDANCE_FETCH_CONCURRENCY = 6;
 
@@ -203,32 +208,107 @@ function compareGuidanceOrder(a: GuidanceFile, b: GuidanceFile): number {
   );
 }
 
-/**
- * Selects all loaded guidance files that apply to `filePath`, sorted root-to-specific.
- */
+export interface GuidanceBudgetOptions {
+  maxFileChars?: number;
+  maxTotalChars?: number;
+}
+
+function fitGuidanceWithinBudget(
+  files: readonly GuidanceFile[],
+  options?: GuidanceBudgetOptions,
+): GuidanceFile[] {
+  const maxFileChars = normalizeLimit(options?.maxFileChars, DEFAULT_MAX_GUIDANCE_FILE_CHARS);
+  const maxTotalChars = normalizeLimit(options?.maxTotalChars, DEFAULT_MAX_GUIDANCE_TOTAL_CHARS);
+  if (maxFileChars === 0 || maxTotalChars === 0) return [];
+
+  const seen = new Set<string>();
+  const fitted: GuidanceFile[] = [];
+  let totalChars = 0;
+  for (const entry of [...files].sort(compareGuidanceOrder)) {
+    if (seen.has(entry.path)) continue;
+    seen.add(entry.path);
+    if (
+      entry.content.includes("\0") ||
+      entry.content.trim().length === 0 ||
+      entry.content.length > maxFileChars ||
+      totalChars + entry.content.length > maxTotalChars
+    ) {
+      continue;
+    }
+    fitted.push(entry);
+    totalChars += entry.content.length;
+  }
+  return fitted;
+}
+
+/** Selects all loaded guidance files in scope for `filePath`, root-to-specific within limits. */
 export function selectGuidanceForFile(
   guidance: RepoGuidance | readonly GuidanceFile[],
   filePath: string,
+  options?: GuidanceBudgetOptions,
 ): GuidanceFile[] {
-  return unwrapGuidanceFiles(guidance)
-    .filter((entry) => isGuidanceInScope(entry.directory, filePath))
-    .sort(compareGuidanceOrder);
+  const scoped = unwrapGuidanceFiles(guidance).filter((e) => isGuidanceInScope(e.directory, filePath));
+  return fitGuidanceWithinBudget(scoped, options);
 }
 
-/**
- * Selects the deduplicated union of loaded guidance files applicable to any file in `filePaths`,
- * sorted root-to-specific.
- */
+/** Selects the deduplicated union of loaded guidance files for `filePaths`, root-to-specific within limits. */
 export function selectGuidanceForFiles(
   guidance: RepoGuidance | readonly GuidanceFile[],
   filePaths: ReadonlyArray<string | { path: string }>,
+  options?: GuidanceBudgetOptions,
 ): GuidanceFile[] {
   const targets = filePaths.map(extractPathInput);
-  return unwrapGuidanceFiles(guidance)
-    .filter((entry) =>
-      targets.some((target) => isGuidanceInScope(entry.directory, target)),
-    )
-    .sort(compareGuidanceOrder);
+  const scoped = unwrapGuidanceFiles(guidance).filter((e) => targets.some((t) => isGuidanceInScope(e.directory, t)));
+  return fitGuidanceWithinBudget(scoped, options);
+}
+
+function normalizeGuidanceBudget(options?: GuidanceBudgetOptions): {
+  maxFileChars: number;
+  maxTotalChars: number;
+} {
+  return {
+    maxFileChars: normalizeLimit(options?.maxFileChars, DEFAULT_MAX_GUIDANCE_FILE_CHARS),
+    maxTotalChars: normalizeLimit(options?.maxTotalChars, DEFAULT_MAX_GUIDANCE_TOTAL_CHARS),
+  };
+}
+
+/** Formats selected guidance files within size limits as untrusted repository context. */
+export function formatGuidanceFiles(
+  files: readonly GuidanceFile[],
+  options?: GuidanceBudgetOptions,
+): string | null {
+  return renderRepoGuidanceBlock(
+    fitGuidanceWithinBudget(files, options),
+    normalizeGuidanceBudget(options),
+  );
+}
+
+/** Selects and formats root + ancestor folder guidance applicable to `filePath`. */
+export function formatGuidanceForFile(
+  guidance: RepoGuidance | readonly GuidanceFile[] | null | undefined,
+  filePath: string,
+  options?: GuidanceBudgetOptions,
+): string | null {
+  return guidance
+    ? renderRepoGuidanceBlock(
+        selectGuidanceForFile(guidance, filePath, options),
+        normalizeGuidanceBudget(options),
+      )
+    : null;
+}
+
+/** Selects and formats deduplicated root + ancestor folder guidance applicable to `filePaths`. */
+export function formatGuidanceForFiles(
+  guidance: RepoGuidance | readonly GuidanceFile[] | null | undefined,
+  filePaths: ReadonlyArray<string | { path: string }>,
+  options?: GuidanceBudgetOptions,
+): string | null {
+  return guidance
+    ? renderRepoGuidanceBlock(
+        selectGuidanceForFiles(guidance, filePaths, options),
+        normalizeGuidanceBudget(options),
+      )
+    : null;
 }
 
 async function mapWithConcurrency<T, R>(
@@ -274,6 +354,20 @@ async function fetchCandidate(
   }
 }
 
+function toSkipped(
+  candidate: GuidanceCandidate,
+  reason: SkippedGuidanceReason,
+  extra?: { charCount?: number; error?: string },
+): SkippedGuidanceFile {
+  return {
+    path: candidate.path,
+    directory: candidate.directory,
+    filename: candidate.filename,
+    reason,
+    ...extra,
+  };
+}
+
 /**
  * Discovers and loads `AGENTS.md` and `CODRA.md` files across the changed files'
  * directory hierarchy while enforcing per-file, total-character, and request caps.
@@ -303,18 +397,9 @@ export async function loadRepoGuidance(
   const candidates = listGuidanceCandidatePaths(params.files);
   if (candidates.length === 0) return emptyResult;
 
-  const maxFileChars = normalizeLimit(
-    options?.maxFileChars,
-    DEFAULT_MAX_GUIDANCE_FILE_CHARS,
-  );
-  const maxTotalChars = normalizeLimit(
-    options?.maxTotalChars,
-    DEFAULT_MAX_GUIDANCE_TOTAL_CHARS,
-  );
-  const maxRequests = normalizeLimit(
-    options?.maxRequests,
-    DEFAULT_MAX_GUIDANCE_REQUESTS,
-  );
+  const maxFileChars = normalizeLimit(options?.maxFileChars, DEFAULT_MAX_GUIDANCE_FILE_CHARS);
+  const maxTotalChars = normalizeLimit(options?.maxTotalChars, DEFAULT_MAX_GUIDANCE_TOTAL_CHARS);
+  const maxRequests = normalizeLimit(options?.maxRequests, DEFAULT_MAX_GUIDANCE_REQUESTS);
 
   const requestsTruncated = candidates.length > maxRequests;
   if (requestsTruncated) {
@@ -328,15 +413,11 @@ export async function loadRepoGuidance(
     return { ...emptyResult, requestsTruncated };
   }
 
-  const cappedCandidates = candidates.slice(0, maxRequests);
   const byDepth = new Map<number, GuidanceCandidate[]>();
-  for (const candidate of cappedCandidates) {
+  for (const candidate of candidates.slice(0, maxRequests)) {
     const bucket = byDepth.get(candidate.depth);
-    if (bucket) {
-      bucket.push(candidate);
-    } else {
-      byDepth.set(candidate.depth, [candidate]);
-    }
+    if (bucket) bucket.push(candidate);
+    else byDepth.set(candidate.depth, [candidate]);
   }
 
   const loaded: GuidanceFile[] = [];
@@ -344,109 +425,43 @@ export async function loadRepoGuidance(
   let totalChars = 0;
   let budgetExceeded = false;
 
-  const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+  for (const depth of Array.from(byDepth.keys()).sort((a, b) => a - b)) {
+    if (totalChars >= maxTotalChars) break;
 
-  for (const depth of depths) {
-    if (totalChars >= maxTotalChars) {
-      break;
-    }
-
-    const depthCandidates = byDepth.get(depth) ?? [];
     const results = await mapWithConcurrency(
-      depthCandidates,
+      byDepth.get(depth) ?? [],
       MAX_GUIDANCE_FETCH_CONCURRENCY,
-      (candidate) =>
-        fetchCandidate(
-          github.getRepoFile!,
-          params.owner,
-          params.repo,
-          params.ref,
-          candidate,
-        ),
+      (candidate) => fetchCandidate(github.getRepoFile!, params.owner, params.repo, params.ref, candidate),
     );
 
     for (const result of results) {
       const { candidate } = result;
-
       if (!result.ok) {
-        logger.warn(
-          `Could not read guidance file ${candidate.path}; skipping`,
-          { error: result.error, ref: params.ref },
-        );
-        skipped.push({
-          path: candidate.path,
-          directory: candidate.directory,
-          filename: candidate.filename,
-          reason: "unreadable",
-          error: result.error,
-        });
+        logger.warn(`Could not read guidance file ${candidate.path}; skipping`, { error: result.error, ref: params.ref });
+        skipped.push(toSkipped(candidate, "unreadable", { error: result.error }));
         continue;
       }
-
-      if (result.content === null || result.content === undefined) {
+      if (result.content === null || result.content === undefined) continue;
+      if (typeof result.content !== "string" || result.content.includes("\0")) {
+        logger.warn(`Guidance file ${candidate.path} is unreadable or binary; skipping`, { ref: params.ref });
+        skipped.push(toSkipped(candidate, "unreadable", { error: "Guidance file is binary or non-text" }));
         continue;
       }
-
-      if (
-        typeof result.content !== "string" ||
-        result.content.includes("\0")
-      ) {
-        logger.warn(
-          `Guidance file ${candidate.path} is unreadable or binary; skipping`,
-          { ref: params.ref },
-        );
-        skipped.push({
-          path: candidate.path,
-          directory: candidate.directory,
-          filename: candidate.filename,
-          reason: "unreadable",
-          error: "Guidance file is binary or non-text",
-        });
-        continue;
-      }
-
       if (result.content.trim().length === 0) {
-        skipped.push({
-          path: candidate.path,
-          directory: candidate.directory,
-          filename: candidate.filename,
-          reason: "empty",
-          charCount: result.content.length,
-        });
+        skipped.push(toSkipped(candidate, "empty", { charCount: result.content.length }));
         continue;
       }
-
       if (result.content.length > maxFileChars) {
-        logger.warn(
-          `Guidance file ${candidate.path} exceeds per-file limit (${result.content.length} > ${maxFileChars} chars); skipping`,
-          { ref: params.ref },
-        );
-        skipped.push({
-          path: candidate.path,
-          directory: candidate.directory,
-          filename: candidate.filename,
-          reason: "oversized",
-          charCount: result.content.length,
-        });
+        logger.warn(`Guidance file ${candidate.path} exceeds per-file limit (${result.content.length} > ${maxFileChars} chars); skipping`, { ref: params.ref });
+        skipped.push(toSkipped(candidate, "oversized", { charCount: result.content.length }));
         continue;
       }
-
       if (totalChars + result.content.length > maxTotalChars) {
         budgetExceeded = true;
-        logger.warn(
-          `Guidance file ${candidate.path} exceeds total guidance budget (${totalChars + result.content.length} > ${maxTotalChars} chars); skipping`,
-          { ref: params.ref },
-        );
-        skipped.push({
-          path: candidate.path,
-          directory: candidate.directory,
-          filename: candidate.filename,
-          reason: "budget_exceeded",
-          charCount: result.content.length,
-        });
+        logger.warn(`Guidance file ${candidate.path} exceeds total guidance budget (${totalChars + result.content.length} > ${maxTotalChars} chars); skipping`, { ref: params.ref });
+        skipped.push(toSkipped(candidate, "budget_exceeded", { charCount: result.content.length }));
         continue;
       }
-
       loaded.push({
         path: candidate.path,
         directory: candidate.directory,
@@ -459,11 +474,5 @@ export async function loadRepoGuidance(
     }
   }
 
-  return {
-    files: loaded,
-    skipped,
-    totalChars,
-    budgetExceeded,
-    requestsTruncated,
-  };
+  return { files: loaded, skipped, totalChars, budgetExceeded, requestsTruncated };
 }

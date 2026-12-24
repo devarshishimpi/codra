@@ -29,6 +29,7 @@ import {
   MAX_JOB_CONTINUATIONS,
   REVIEW_CHUNK_WALL_CLOCK_MS,
 } from "../constants";
+import { selectGuidanceForFile, selectGuidanceForFiles } from "./guidance";
 import {
   canInheritParentFileReview,
   countsAsHandledFileReview,
@@ -38,7 +39,10 @@ import {
 } from "./retry-policy";
 import { loadRejectedExemplars, runPreparePhase } from "./prepare";
 import { persistFailedFileReview } from "./file-runner";
-import { executeFileReviewTask } from "./phase-file-task";
+import {
+  executeFileReviewTask,
+  loadPhaseRepoGuidance,
+} from "./phase-file-task";
 
 export async function runReviewPhase(
   env: ReviewRuntime,
@@ -75,6 +79,14 @@ export async function runReviewPhase(
   const { files } = await getDiffFiles(env, job, github, config, maxFiles);
   const totalLineCount = files.reduce((sum, file) => sum + file.lineCount, 0);
   const changelogExcerpt = changelogExcerptFromDiff(files);
+  const repoGuidance = await loadPhaseRepoGuidance(
+    env,
+    job,
+    github,
+    job.commitSha || pr.head.sha,
+    files,
+    tracker,
+  );
   const configuredChunkFileLimit = REVIEW_CONCURRENCY_LIMITS[concurrencyLevel];
   const modelChainLength = 1 + (config.model.fallbacks?.length ?? 0);
   const reviewChunkFileLimit = budgetAwareFileLimit(
@@ -172,6 +184,9 @@ export async function runReviewPhase(
 
       const binFiles = unit.kind === "bin" ? unit.files : [];
       binFiles.forEach((file) => binnedPaths.add(file.path));
+      const binGuidance = repoGuidance
+        ? selectGuidanceForFiles(repoGuidance, binFiles)
+        : [];
       reviewTasks.push(
         (async () => {
           const terminal = await reviewAndPersistBin(
@@ -185,6 +200,7 @@ export async function runReviewPhase(
             resolveFailureModelProvider,
             rejectedExemplars,
             changelogExcerpt,
+            binGuidance,
           );
           terminalProgress += terminal;
         })(),
@@ -240,6 +256,9 @@ export async function runReviewPhase(
       );
       return fileContextPromise;
     };
+    const fileGuidance = repoGuidance
+      ? selectGuidanceForFile(repoGuidance, file.path)
+      : [];
     const reviewTask = async () => {
       const { terminal, awaitingAsync: awaiting } =
         await executeFileReviewTask({
@@ -256,6 +275,7 @@ export async function runReviewPhase(
           rejectedExemplars,
           changelogExcerpt,
           fileContextFor,
+          repoGuidance: fileGuidance,
           currentReviews,
         });
       terminalProgress += terminal;

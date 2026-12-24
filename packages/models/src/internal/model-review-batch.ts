@@ -6,6 +6,7 @@ import {
   buildFileReviewPrompts,
   buildReviewResponseSchema,
   reviewBreadth,
+  type RepoGuidanceEntry,
 } from "@codraoss/core/prompts/file-review";
 import { parseFileReviewResponse } from "@codraoss/core/model-output";
 import { truncateFileDiff } from "@codraoss/core/diff";
@@ -32,6 +33,7 @@ export async function submitReviewBatch(
     config: RepoConfig;
     totalLineCount: number;
     compactPrompt?: boolean;
+    repoGuidance?: readonly RepoGuidanceEntry[] | null;
   },
 ): Promise<{ requestId: string; model: string } | null> {
   const { primary } = ctx.selectModel({
