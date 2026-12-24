@@ -16,3 +16,20 @@ export const recurringFindingSchema = z.object({
 });
 
 export type RecurringFinding = z.infer<typeof recurringFindingSchema>;
+
+export const agentsMdSuggestionKindSchema = z.enum([
+  "suppress_convention",
+  "prevent_bug",
+]);
+
+export type AgentsMdSuggestionKind = z.infer<
+  typeof agentsMdSuggestionKindSchema
+>;
+
+export const agentsMdSuggestionSchema = recurringFindingSchema.extend({
+  suggestionKind: agentsMdSuggestionKindSchema,
+  targetDirectory: z.string().nullable(),
+  suggestedMarkdown: z.string(),
+});
+
+export type AgentsMdSuggestion = z.infer<typeof agentsMdSuggestionSchema>;

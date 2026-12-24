@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { ApiEnv } from "../../ports";
@@ -9,17 +10,56 @@ import { repoConfigSchema } from "@codraoss/schema";
 const DEFAULT_RECURRING_DAYS = 30;
 const DEFAULT_RECURRING_MIN_OCCURRENCES = 3;
 const DEFAULT_RECURRING_MIN_PRS = 2;
+const MAX_CLUSTER_KEY_LENGTH = 512;
 
-function parseOptionalIntQueryParam(
+const dismissRecurringFindingBodySchema = z.strictObject({
+  clusterKey: z.string().trim().min(1).max(MAX_CLUSTER_KEY_LENGTH),
+});
+
+function parseBoundedIntQueryParam(
   raw: string | undefined,
+  bounds: { min: number; max: number },
 ): { ok: true; value: number | undefined } | { ok: false } {
   if (raw === undefined) return { ok: true, value: undefined };
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: undefined };
   if (!/^-?\d+$/.test(trimmed)) return { ok: false };
   const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed)) return { ok: false };
+  if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
+    return { ok: false };
+  }
   return { ok: true, value: parsed };
+}
+
+async function handleDismissRecurringFinding(
+  c: Context<ApiEnv>,
+  owner: string,
+  repo: string,
+  clusterKey: string,
+) {
+  const rawUserId = c.get("sessionUser")?.providerUserId;
+  const parsedUserId = rawUserId ? Number(rawUserId) : null;
+  const dismissedBy =
+    parsedUserId !== null && Number.isSafeInteger(parsedUserId)
+      ? parsedUserId
+      : null;
+
+  const dismissed =
+    await c.env.deps.repositories.recurringFindings.dismissRecurringFinding(
+      c.env as any,
+      {
+        owner,
+        repo,
+        clusterKey,
+        dismissedBy,
+      },
+    );
+
+  if (!dismissed) {
+    return jsonError("Repository not found.", 404);
+  }
+
+  return c.json({ ok: true });
 }
 
 const repoConfigPatchSchema = z
@@ -254,12 +294,22 @@ export function createReposRouter() {
     });
     if (denied) return denied;
 
-    const daysParam = parseOptionalIntQueryParam(c.req.query("days"));
-    const minOccurrencesParam = parseOptionalIntQueryParam(
+    const daysParam = parseBoundedIntQueryParam(c.req.query("days"), {
+      min: 1,
+      max: 365,
+    });
+    const minOccurrencesParam = parseBoundedIntQueryParam(
       c.req.query("minOccurrences"),
+      { min: 1, max: 1000 },
     );
-    const minPrsParam = parseOptionalIntQueryParam(c.req.query("minPrs"));
-    const limitParam = parseOptionalIntQueryParam(c.req.query("limit"));
+    const minPrsParam = parseBoundedIntQueryParam(c.req.query("minPrs"), {
+      min: 1,
+      max: 1000,
+    });
+    const limitParam = parseBoundedIntQueryParam(c.req.query("limit"), {
+      min: 1,
+      max: 100,
+    });
 
     if (
       !daysParam.ok ||
@@ -289,6 +339,30 @@ export function createReposRouter() {
     });
   });
 
+  app.post("/:owner/:repo/recurring-findings/dismiss", async (c) => {
+    const owner = c.req.param("owner");
+    const repo = c.req.param("repo");
+
+    const denied = await requirePermission(c, "repos.config.write", {
+      type: "repo",
+      id: `${owner}/${repo}`,
+    });
+    if (denied) return denied;
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = dismissRecurringFindingBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonError("Invalid cluster key.", 400);
+    }
+
+    return handleDismissRecurringFinding(
+      c,
+      owner,
+      repo,
+      parsed.data.clusterKey,
+    );
+  });
+
   app.post("/:owner/:repo/recurring-findings/:clusterKey/dismiss", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
@@ -300,33 +374,16 @@ export function createReposRouter() {
     });
     if (denied) return denied;
 
-    if (!clusterKey.trim()) {
-      return jsonError("Cluster key is required.", 400);
+    const trimmed = clusterKey.trim();
+    if (
+      !trimmed ||
+      trimmed.length > MAX_CLUSTER_KEY_LENGTH ||
+      trimmed.includes("/")
+    ) {
+      return jsonError("Invalid cluster key.", 400);
     }
 
-    const rawUserId = c.get("sessionUser")?.providerUserId;
-    const parsedUserId = rawUserId ? Number(rawUserId) : null;
-    const dismissedBy =
-      parsedUserId !== null && Number.isSafeInteger(parsedUserId)
-        ? parsedUserId
-        : null;
-
-    const dismissed =
-      await c.env.deps.repositories.recurringFindings.dismissRecurringFinding(
-        c.env as any,
-        {
-          owner,
-          repo,
-          clusterKey,
-          dismissedBy,
-        },
-      );
-
-    if (!dismissed) {
-      return jsonError("Repository not found.", 404);
-    }
-
-    return c.json({ ok: true });
+    return handleDismissRecurringFinding(c, owner, repo, trimmed);
   });
 
   return app;

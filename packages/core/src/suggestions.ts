@@ -1,12 +1,11 @@
-import type { ClaimType, RecurringFinding } from "@codraoss/schema";
+import type {
+  AgentsMdSuggestion,
+  AgentsMdSuggestionKind,
+  ClaimType,
+  RecurringFinding,
+} from "@codraoss/schema";
 
-export type AgentsMdSuggestionKind = "suppress_convention" | "prevent_bug";
-
-export type AgentsMdSuggestion = RecurringFinding & {
-  suggestionKind: AgentsMdSuggestionKind;
-  targetDirectory: string | null;
-  suggestedMarkdown: string;
-};
+export type { AgentsMdSuggestion, AgentsMdSuggestionKind };
 
 type KnownSuggestionClaimType = Exclude<ClaimType, "other">;
 

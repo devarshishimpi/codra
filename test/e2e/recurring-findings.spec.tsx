@@ -3,6 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -275,19 +276,93 @@ describe("Recurring findings UI flow", () => {
     const dismissRes = await actualApi.api.dismissRecurringFinding(
       "acme",
       "web",
-      "missing_await:missing await on fetch",
+      "other:path/with/slash",
     );
     expect(dismissRes).toEqual({ ok: true });
     const [dismissUrl, dismissInit] = fetchMock.mock.calls[1] as [
       string,
       RequestInit,
     ];
-    expect(dismissUrl).toBe(
-      "/api/repos/acme/web/recurring-findings/missing_await%3Amissing%20await%20on%20fetch/dismiss",
-    );
+    expect(dismissUrl).toBe("/api/repos/acme/web/recurring-findings/dismiss");
     expect(dismissInit.method).toBe("POST");
+    expect(dismissInit.body).toBe(
+      JSON.stringify({ clusterKey: "other:path/with/slash" }),
+    );
     expect(new Headers(dismissInit.headers).get("x-requested-with")).toBe(
       "XMLHttpRequest",
     );
+  });
+
+  it("falls back to document.execCommand('copy') when navigator.clipboard is unavailable", async () => {
+    const suggestion = makeSuggestion();
+    vi.mocked(api.getRecurringFindings).mockResolvedValue({
+      suggestions: [suggestion],
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommandMock,
+    });
+
+    render(<RecurringFindingsPanel repos={[makeRepo()]} />);
+
+    expect(await screen.findByText("Missing await on fetch")).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: /copy for agents\.md/i }),
+    );
+
+    await waitFor(() => {
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+    });
+    expect(await screen.findByText("Copied")).toBeDefined();
+  });
+
+  it("does not restore an optimistically dismissed card from a previous repo after switching repos", async () => {
+    const repoA = makeRepo({ owner: "acme", repo: "web" });
+    const repoB = makeRepo({ owner: "acme", repo: "api" });
+    const suggestionA = makeSuggestion({
+      exampleTitles: ["Repo A finding"],
+    });
+    const suggestionB = makeSuggestion({
+      clusterKey: "sql_injection:repo b finding",
+      exampleTitles: ["Repo B finding"],
+    });
+
+    let rejectDismiss!: (err: Error) => void;
+    const pendingDismiss = new Promise<{ ok: boolean }>((_resolve, reject) => {
+      rejectDismiss = reject;
+    });
+
+    vi.mocked(api.getRecurringFindings)
+      .mockResolvedValueOnce({ suggestions: [suggestionA] })
+      .mockResolvedValueOnce({ suggestions: [suggestionB] });
+    vi.mocked(api.dismissRecurringFinding).mockReturnValueOnce(pendingDismiss);
+
+    const { rerender } = render(
+      <RecurringFindingsPanel repos={[repoA, repoB]} selectedRepoId="acme/web" />,
+    );
+
+    expect(await screen.findByText("Repo A finding")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /dismiss/i }));
+    expect(screen.queryByText("Repo A finding")).toBeNull();
+
+    rerender(
+      <RecurringFindingsPanel repos={[repoA, repoB]} selectedRepoId="acme/api" />,
+    );
+    expect(await screen.findByText("Repo B finding")).toBeDefined();
+
+    await act(async () => {
+      rejectDismiss(new Error("Network error"));
+      await pendingDismiss.catch(() => {});
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Repo B finding")).toBeDefined();
+    });
+    expect(screen.queryByText("Repo A finding")).toBeNull();
+    expect(screen.queryByText("Network error")).toBeNull();
   });
 });

@@ -315,9 +315,10 @@ export const api = {
   },
   dismissRecurringFinding(owner: string, repo: string, clusterKey: string) {
     return request<DismissRecurringFindingResponse>(
-      `/api/repos/${pathSegment(owner)}/${pathSegment(repo)}/recurring-findings/${pathSegment(clusterKey)}/dismiss`,
+      `/api/repos/${pathSegment(owner)}/${pathSegment(repo)}/recurring-findings/dismiss`,
       {
         method: "POST",
+        body: JSON.stringify({ clusterKey }),
       },
     );
   },
