@@ -136,6 +136,17 @@ describe("resolveReviewThread", () => {
     ).rejects.toThrow("isResolved=false");
   });
 
+  it("treats already-resolved plain Error instances gracefully without throwing", async () => {
+    const graphql = vi
+      .fn()
+      .mockRejectedValue(new Error("Review thread is already resolved"));
+
+    await expect(
+      resolveReviewThread({ graphql }, "PRRT_already_plain"),
+    ).resolves.toBeUndefined();
+    expect(graphql).toHaveBeenCalledTimes(1);
+  });
+
   it("skips when threadNodeId is empty or graphql is unavailable", async () => {
     const graphql = vi.fn();
     await resolveReviewThread({ graphql }, "");

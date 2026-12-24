@@ -9,6 +9,8 @@ import type {
   ResolvedThreadFeedbackInput,
 } from "../ports/file-reviews";
 
+export const MAX_AUTO_RESOLVE_THREADS = 25;
+
 function buildAddedAnchorsByPath(
   files: readonly FileDiff[],
 ): Map<string, Set<string>> {
@@ -44,10 +46,10 @@ function isAlreadyResolved(
       entry.fingerprint &&
       thread.fingerprint === entry.fingerprint
     ) {
-      return (
-        !entry.anchor_hash ||
-        !thread.anchor_hash ||
-        entry.anchor_hash === thread.anchor_hash
+      return Boolean(
+        entry.anchor_hash &&
+          thread.anchor_hash &&
+          entry.anchor_hash === thread.anchor_hash,
       );
     }
     return false;
@@ -131,13 +133,23 @@ export async function resolveStaleThreads(params: {
     return { resolvedCount: 0, failedCount: 0 };
   }
 
+  const candidates = staleThreads.slice(0, MAX_AUTO_RESOLVE_THREADS);
+  if (staleThreads.length > candidates.length) {
+    logger.warn("Capping stale thread auto-resolution batch", {
+      jobId,
+      totalStale: staleThreads.length,
+      cap: MAX_AUTO_RESOLVE_THREADS,
+    });
+  }
+
   const resolvedEntries: ResolvedThreadFeedbackInput[] = [];
   let failedCount = 0;
 
-  for (const thread of staleThreads) {
+  for (const thread of candidates) {
     try {
       await github.resolveReviewThread(thread.github_thread_node_id);
       resolvedEntries.push({
+        // `comment_feedback.fingerprint` is NOT NULL, so fall back to v2/thread node ID when v1 is absent.
         fingerprint:
           thread.fingerprint ??
           thread.fingerprint_v2 ??

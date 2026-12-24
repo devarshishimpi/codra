@@ -179,7 +179,7 @@ export async function getResolvedThreadFeedback(
       JOIN comment_feedback cf
         ON cf.repository_id = me.repository_id
       WHERE cf.outcome = 'resolved'
-        AND (cf.pr_number IS NULL OR cf.pr_number = me.pr_number)
+        AND cf.pr_number = me.pr_number
         AND (cf.fingerprint IS NOT NULL OR cf.fingerprint_v2 IS NOT NULL)
     `,
     [jobId],
