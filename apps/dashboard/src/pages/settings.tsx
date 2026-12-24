@@ -8,6 +8,7 @@ import { DefaultModelsSection } from "@client/components/features/settings/defau
 import { NewProviderForm } from "@client/components/features/settings/new-provider-form";
 import { ProviderList } from "@client/components/features/settings/provider-list";
 import { ReviewSection } from "@client/components/features/settings/review-section";
+import { SetupChecksSection } from "@client/components/features/settings/setup-checks-section";
 import { useReviewSettings } from "@client/hooks/use-review-settings";
 import { useProviderSettings } from "@client/hooks/use-provider-settings";
 
@@ -206,6 +207,8 @@ export function SettingsPage() {
           </div>
         )}
       </section>
+
+      <SetupChecksSection />
 
       <AboutSection />
     </section>
