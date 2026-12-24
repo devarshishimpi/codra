@@ -9,7 +9,10 @@ import {
   markCommentsPosted,
 } from "@codraoss/db/file-reviews";
 import { insertJob } from "@codraoss/db/jobs";
-import { getRecurringFindings } from "@codraoss/db/recurring-findings";
+import {
+  dismissRecurringFinding,
+  getRecurringFindings,
+} from "@codraoss/db/recurring-findings";
 import type { ParsedReviewComment } from "@codraoss/schema";
 import { createTestEnv, dbDescribe, sha, uniqueName } from "../helpers";
 
@@ -372,25 +375,45 @@ dbDescribe("getRecurringFindings", () => {
     expect(limited[0].claimType).toBe("sql_injection");
   });
 
-  it("excludes punctuation-only titles that normalize to an empty string", async () => {
-    const repo = uniqueName("recurring-empty-title");
-
+  it("excludes empty-title clusters, handles dismissals per repo, and normalizes empty claim_type", async () => {
+    const emptyRepo = uniqueName("recurring-empty-title");
     for (let i = 1; i <= 3; i += 1) {
-      await seedComment({
-        repo,
-        prNumber: i,
-        commitSeed: `punct-${i}`,
-        path: `src/punct-${i}.ts`,
-        title: "---!!!",
-        claimType: "other",
-        fingerprint: `punct-fp-${i}`,
-      });
+      await seedComment({ repo: emptyRepo, prNumber: i, commitSeed: `punct-${i}`, path: `src/punct-${i}.ts`, title: "---!!!", claimType: "other", fingerprint: `punct-fp-${i}` });
     }
+    expect(await getRecurringFindings(env, { owner: "test-owner", repo: emptyRepo })).toEqual([]);
 
-    const findings = await getRecurringFindings(env, {
-      owner: "test-owner",
-      repo,
-    });
-    expect(findings).toEqual([]);
+    const repoA = uniqueName("recurring-dismiss-a");
+    const repoB = uniqueName("recurring-dismiss-b");
+    const seedCluster = async (repo: string, prefix: string, claimType: string, title: string) => {
+      for (let i = 1; i <= 3; i += 1) {
+        await seedComment({ repo, prNumber: i, commitSeed: `${prefix}-${i}`, path: `src/${prefix}-${i}.ts`, title, claimType, fingerprint: `${prefix}-fp-${i}` });
+      }
+    };
+    await seedCluster(repoA, "da-m", "missing_await", "Missing await on fetch");
+    await seedCluster(repoA, "da-s", "swallowed_error", "Swallowed error");
+    await seedCluster(repoB, "db-m", "missing_await", "Missing await on fetch");
+
+    const clusterKey = "missing_await:missing await on fetch";
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: repoA, clusterKey, dismissedBy: 99 })).toBe(true);
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: repoA, clusterKey, dismissedBy: 100 })).toBe(true);
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: uniqueName("missing-repo"), clusterKey, dismissedBy: 99 })).toBe(false);
+
+    const updatedRows = await queryRows<{ dismissed_by: string | number | null }>(
+      env,
+      `SELECT rfd.dismissed_by FROM recurring_finding_dismissals rfd JOIN repositories r ON r.id = rfd.repository_id WHERE r.owner = 'test-owner' AND r.repo = $1 AND rfd.cluster_key = $2`,
+      [repoA, clusterKey],
+    );
+    expect(updatedRows).toHaveLength(1);
+    expect(Number(updatedRows[0]?.dismissed_by)).toBe(100);
+
+    expect((await getRecurringFindings(env, { owner: "test-owner", repo: repoA })).map((f) => f.clusterKey)).toEqual(["swallowed_error:swallowed error"]);
+    expect((await getRecurringFindings(env, { owner: "test-owner", repo: repoA, includeDismissed: true })).map((f) => f.clusterKey).sort()).toEqual([clusterKey, "swallowed_error:swallowed error"]);
+    expect((await getRecurringFindings(env, { owner: "test-owner", repo: repoB })).map((f) => f.clusterKey)).toEqual([clusterKey]);
+
+    const emptyClaimRepo = uniqueName("recurring-empty-claim");
+    await seedCluster(emptyClaimRepo, "empty-claim", "", "Empty claim type finding");
+    expect((await getRecurringFindings(env, { owner: "test-owner", repo: emptyClaimRepo })).map((f) => f.clusterKey)).toEqual(["unlabelled:empty claim type finding"]);
+    expect(await dismissRecurringFinding(env, { owner: "test-owner", repo: emptyClaimRepo, clusterKey: "unlabelled:empty claim type finding", dismissedBy: 77 })).toBe(true);
+    expect(await getRecurringFindings(env, { owner: "test-owner", repo: emptyClaimRepo })).toEqual([]);
   });
 });
