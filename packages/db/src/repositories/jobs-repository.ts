@@ -12,6 +12,7 @@ import {
   failJob,
   findExistingJobForHead,
   findLatestDoneJobByCommitOrPrTitle,
+  findPreviousCompletedCommitSha,
   getJobForProcessing,
   getOtherRunningJobsCount,
   heartbeatJobLease,
@@ -24,6 +25,7 @@ import {
   resetJobContinuationCount,
   setJobPullRequestMeta,
   setJobWorkflowInstance,
+  setJobPreviousCommitSha,
   supersedeOlderJobs,
   updateJobCheckRun,
   updateJobStep,
@@ -95,6 +97,10 @@ export function makeJobStore(env: DbEnv): JobStore {
     findExistingJobForHead: (input) => findExistingJobForHead(env, input),
     findLatestDoneJobByCommitOrPrTitle: (input) =>
       findLatestDoneJobByCommitOrPrTitle(env, input),
+    findPreviousCompletedCommitSha: (input) =>
+      findPreviousCompletedCommitSha(env, input),
+    setJobPreviousCommitSha: (jobId, previousCommitSha) =>
+      setJobPreviousCommitSha(env, jobId, previousCommitSha),
 
     updateJobCheckRun: (jobId, checkRunId) =>
       updateJobCheckRun(env, jobId, checkRunId),

@@ -44,7 +44,7 @@ export function makeJob(
     id: "11111111-2222-4333-8444-555555555555",
     owner: "acme", repo: "widgets", installationId: "42",
     prNumber: 7, prTitle: "Add a retry", prAuthor: "octocat",
-    commitSha: "a".repeat(40), trigger: "auto", status: "queued", verdict: null,
+    commitSha: "a".repeat(40), previousCommitSha: null, trigger: "auto", status: "queued", verdict: null,
     fileCount: 0, commentCount: 0, totalInputTokens: 0, totalOutputTokens: 0,
     createdAt: ISO, updatedAt: ISO, startedAt: null, finishedAt: null,
     errorMessage: null, steps: [], checkRunId: null, configSnapshot: null,
@@ -127,63 +127,29 @@ export function createInMemoryRuntime(
     const existing = recorded.jobs.get(jobId);
     if (existing) recorded.jobs.set(jobId, { ...existing, ...changes });
   };
-  const setStep = (
-    jobId: string,
-    name: string,
-    status: "pending" | "running" | "done" | "failed",
-  ) => {
+  const setStep = (jobId: string, name: string, status: "pending" | "running" | "done" | "failed") => {
     const existing = recorded.jobs.get(jobId);
     if (!existing) return;
     const steps = existing.steps.filter((step) => step.name !== name);
     recorded.jobs.set(jobId, {
       ...existing,
-      steps: [
-        ...steps,
-        {
-          name,
-          status,
-          startedAt: ISO,
-          finishedAt: status === "done" ? ISO : null,
-        },
-      ],
+      steps: [...steps, { name, status, startedAt: ISO, finishedAt: status === "done" ? ISO : null }],
     });
   };
 
-  const emptyRow = (
-    jobId: string,
-    input: { filePath: string; diffLineCount?: number },
-  ): FileReviewRow => ({
-    id: `fr-${input.filePath}`,
-    job_id: jobId,
-    file_path: input.filePath,
-    file_status: "pending",
-    model_used: "fake/model",
-    diff_line_count: input.diffLineCount ?? 0,
-    diff_input: null,
-    raw_ai_output: null,
-    parsed_comments: [],
-    input_tokens: null,
-    output_tokens: null,
-    duration_ms: null,
-    verdict: null,
-    file_summary: null,
-    overall_correctness: null,
-    confidence_score: null,
-    error_msg: null,
-    model_provider: null,
-    transient_error_count: 0,
-    async_request_id: null,
-    async_model: null,
-    withheld_counts: {},
-    batch_size: null,
+  const emptyRow = (jobId: string, input: { filePath: string; diffLineCount?: number }): FileReviewRow => ({
+    id: `fr-${input.filePath}`, job_id: jobId, file_path: input.filePath, file_status: "pending",
+    model_used: "fake/model", diff_line_count: input.diffLineCount ?? 0, diff_input: null,
+    raw_ai_output: null, parsed_comments: [], input_tokens: null, output_tokens: null,
+    duration_ms: null, verdict: null, file_summary: null, overall_correctness: null,
+    confidence_score: null, error_msg: null, model_provider: null, transient_error_count: 0,
+    async_request_id: null, async_model: null, withheld_counts: {}, batch_size: null,
   });
 
   const runtime: ReviewRuntime = {
     kv: {
       get: async (key) => recorded.kv.get(key) ?? null,
-      put: async (key, value) => {
-        recorded.kv.set(key, value);
-      },
+      put: async (key, value) => { recorded.kv.set(key, value); },
     },
     clock: { now: () => now.value },
     ids: { randomUUID: () => "lease-owner-0001" },
@@ -200,25 +166,15 @@ export function createInMemoryRuntime(
         record("claimJobLease");
         const found = recorded.jobs.get(jobId);
         if (!found) return { status: "missing" };
-        patch(jobId, {
-          status: found.status === "queued" ? "running" : found.status,
-        });
+        patch(jobId, { status: found.status === "queued" ? "running" : found.status });
         return { status: "claimed", row: toRow(recorded.jobs.get(jobId)!) };
       },
-      heartbeatJobLease: async () => {
-        record("heartbeat");
-      },
-      releaseJobLease: async () => {
-        record("releaseJobLease");
-      },
+      heartbeatJobLease: async () => { record("heartbeat"); },
+      releaseJobLease: async () => { record("releaseJobLease"); },
       markJobContinuationQueued: async () => 1,
       resetJobContinuationCount: async () => {},
       getOtherRunningJobsCount: async () => 0,
-
-      recoverExpiredJobLeases: async () => ({
-        requeuedJobIds: [],
-        failedJobs: [],
-      }),
+      recoverExpiredJobLeases: async () => ({ requeuedJobIds: [], failedJobs: [] }),
       getTerminalJobsNeedingCheckRunCompletion: async () => [],
       hasPendingMaintenanceWork: async () => false,
       clearSystemActive: async () => {},
@@ -242,6 +198,23 @@ export function createInMemoryRuntime(
         }
         const prTitle = input.prTitle?.trim();
         return prTitle ? (done.find((j) => j.prTitle === prTitle) ?? null) : null;
+      },
+      findPreviousCompletedCommitSha: async (input) => {
+        const candidates = [...recorded.jobs.values()]
+          .map((j, index) => ({ job: j, index }))
+          .filter(({ job: j }) =>
+            j.owner === input.owner && j.repo === input.repo &&
+            j.prNumber === input.prNumber && j.id !== input.excludeJobId)
+          .sort((a, b) => b.job.createdAt.localeCompare(a.job.createdAt) || b.index - a.index);
+        const latest = candidates[0]?.job;
+        return latest?.status === "done" ? (latest.commitSha || null) : null;
+      },
+      setJobPreviousCommitSha: async (jobId, previousCommitSha) => {
+        record("setJobPreviousCommitSha");
+        const existing = recorded.jobs.get(jobId);
+        if (existing && (existing.status === "queued" || existing.status === "running") && !existing.previousCommitSha && previousCommitSha) {
+          patch(jobId, { previousCommitSha });
+        }
       },
       updateJobCheckRun: async (jobId, checkRunId) => { patch(jobId, { checkRunId }); },
       markJobCheckRunCompleted: async () => { record("markJobCheckRunCompleted"); },
@@ -278,7 +251,20 @@ export function createInMemoryRuntime(
         record("failJob");
         patch(jobId, { status: "failed", errorMessage });
       },
-      supersedeOlderJobs: async () => 0,
+      supersedeOlderJobs: async (input) => {
+        let count = 0;
+        for (const [id, existing] of recorded.jobs.entries()) {
+          if (
+            existing.installationId === input.installationId && existing.owner === input.owner &&
+            existing.repo === input.repo && existing.prNumber === input.prNumber &&
+            id !== input.newJobId && (existing.status === "queued" || existing.status === "running")
+          ) {
+            patch(id, { status: "superseded" });
+            count += 1;
+          }
+        }
+        return count;
+      },
     },
 
     fileReviews: {

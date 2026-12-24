@@ -60,6 +60,7 @@ export interface JobStore {
     prAuthor: string | null;
     commitSha: string;
     baseSha: string;
+    previousCommitSha?: string | null;
     trigger: "auto" | "mention" | "retry";
     headRef: string | null;
     baseRef: string | null;
@@ -80,6 +81,16 @@ export interface JobStore {
     commitSha?: string | null;
     prTitle?: string | null;
   }): Promise<PersistedReviewJob | null>;
+  findPreviousCompletedCommitSha(input: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    excludeJobId?: string | null;
+  }): Promise<string | null>;
+  setJobPreviousCommitSha(
+    jobId: string,
+    previousCommitSha: string | null,
+  ): Promise<void>;
 
   recoverExpiredJobLeases(maxCount: number): Promise<{
     requeuedJobIds: string[];

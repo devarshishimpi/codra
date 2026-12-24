@@ -1,4 +1,5 @@
 import { parseJsonColumn } from "./client";
+import { hexToBytes } from "@codraoss/schema/hex";
 import {
   defaultRepoConfig,
   jobSummarySchema,
@@ -20,6 +21,7 @@ export type JobRow = {
   pr_author: string | null;
   commit_sha: ByteaValue;
   base_sha: ByteaValue;
+  previous_commit_sha?: ByteaValue | null;
   trigger: "auto" | "mention" | "retry";
   status:
     | "queued"
@@ -73,6 +75,15 @@ type JobStep = {
 };
 
 type ByteaValue = ArrayBuffer | ArrayBufferView | string;
+
+export function parseOptionalCommitSha(sha?: string | null): Uint8Array | null {
+  const trimmed = sha?.trim() ?? "";
+  if (!trimmed) return null;
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(trimmed)) {
+    throw new Error(`Invalid commit SHA hex string: ${sha}`);
+  }
+  return hexToBytes(trimmed);
+}
 
 export function bytesToHex(value: ByteaValue) {
   if (typeof value === "string") {
@@ -132,6 +143,9 @@ export function mapJob(row: JobRow) {
     prTitle: row.pr_title,
     prAuthor: row.pr_author,
     commitSha: bytesToHex(row.commit_sha),
+    previousCommitSha: row.previous_commit_sha
+      ? bytesToHex(row.previous_commit_sha) || null
+      : null,
     trigger: row.trigger,
     status: row.status,
     verdict: row.verdict,

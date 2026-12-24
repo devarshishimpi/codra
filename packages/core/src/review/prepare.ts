@@ -13,6 +13,32 @@ import {
   FRESH_INVOCATION_YIELD_SECONDS,
 } from "../constants";
 
+export async function resolveAndPersistPreviousCommitSha(
+  env: Pick<ReviewRuntime, "jobs">,
+  job: PersistedReviewJob,
+  options?: { isSynchronize?: boolean },
+): Promise<string | null> {
+  if (job.previousCommitSha) {
+    return job.previousCommitSha;
+  }
+  if (!options?.isSynchronize || job.trigger !== "auto") {
+    return null;
+  }
+
+  const previousCommitSha = await env.jobs.findPreviousCompletedCommitSha({
+    owner: job.owner,
+    repo: job.repo,
+    prNumber: job.prNumber,
+    excludeJobId: job.id,
+  });
+  if (!previousCommitSha) {
+    return null;
+  }
+
+  await env.jobs.setJobPreviousCommitSha(job.id, previousCommitSha);
+  return previousCommitSha;
+}
+
 export async function runPreparePhase(
   env: ReviewRuntime,
   job: PersistedReviewJob,
