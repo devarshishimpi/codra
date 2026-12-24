@@ -1,6 +1,11 @@
-import { Skeleton } from "@codraoss/ui";
+import { Badge, badgeVariants, Skeleton } from "@codraoss/ui";
 import { Link } from "react-router-dom";
-import { FolderGit2, GitCommitHorizontal, GitPullRequest } from "lucide-react";
+import {
+  FolderGit2,
+  GitCommitHorizontal,
+  GitPullRequest,
+  Undo2,
+} from "lucide-react";
 
 import {
   VerdictPill,
@@ -12,6 +17,7 @@ import { formatDateTime } from "@client/lib/timezone";
 import {
   STATUS_DOT,
   formatRelativeDate,
+  githubPullUrl,
   jobDuration,
   statusLabel,
 } from "@client/lib/job-format";
@@ -101,6 +107,51 @@ function StatusCell({ job }: { job: JobSummary }) {
   );
 }
 
+function RevertedBadge({
+  job,
+  linkable = false,
+}: {
+  job: JobSummary;
+  linkable?: boolean;
+}) {
+  if (job.outcome !== "reverted") return null;
+
+  const prUrl = linkable
+    ? githubPullUrl(job.owner, job.repo, job.revertedByPrNumber)
+    : null;
+  const tooltip =
+    job.revertedByPrNumber != null &&
+    Number.isInteger(job.revertedByPrNumber) &&
+    job.revertedByPrNumber > 0
+      ? `Reverted by PR #${job.revertedByPrNumber}`
+      : "Reverted";
+
+  if (prUrl) {
+    return (
+      <a
+        href={prUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={tooltip}
+        className={cn(
+          badgeVariants({ variant: "danger" }),
+          "relative z-10 shrink-0 transition-opacity hover:opacity-80",
+        )}
+      >
+        <Undo2 size={11} strokeWidth={2.25} className="shrink-0" />
+        <span>Reverted</span>
+      </a>
+    );
+  }
+
+  return (
+    <Badge variant="danger" className="shrink-0" title={tooltip}>
+      <Undo2 size={11} strokeWidth={2.25} className="shrink-0" />
+      <span>Reverted</span>
+    </Badge>
+  );
+}
+
 function JobMobileCard({ job }: { job: JobSummary }) {
   return (
     <Link
@@ -116,9 +167,10 @@ function JobMobileCard({ job }: { job: JobSummary }) {
         </span>
       </div>
 
-      <div className="mt-2.5 flex items-center gap-3">
+      <div className="mt-2.5 flex flex-wrap items-center gap-3">
         <StatusCell job={job} />
         {job.verdict && <VerdictPill verdict={job.verdict} />}
+        <RevertedBadge job={job} />
       </div>
 
       <div className="mt-2.5 flex items-center gap-4">
@@ -261,14 +313,17 @@ export function JobsTable({
                           "overflow-hidden",
                         )}
                       >
-                        {/* `after:` stretches this link across the row, making the whole row one click target. */}
-                        <Link
-                          to={`/jobs/${job.id}`}
-                          className="block truncate text-[13px] font-medium leading-none text-ui-strong outline-none after:absolute after:inset-0 after:content-[''] focus-visible:underline"
-                          title={job.prTitle ?? undefined}
-                        >
-                          {job.prTitle ?? "Untitled PR"}
-                        </Link>
+                        <div className="flex min-w-0 items-center gap-2">
+                          {/* `after:` stretches this link across the row, making the whole row one click target. */}
+                          <Link
+                            to={`/jobs/${job.id}`}
+                            className="block min-w-0 truncate text-[13px] font-medium leading-none text-ui-strong outline-none after:absolute after:inset-0 after:content-[''] focus-visible:underline"
+                            title={job.prTitle ?? undefined}
+                          >
+                            {job.prTitle ?? "Untitled PR"}
+                          </Link>
+                          <RevertedBadge job={job} linkable />
+                        </div>
                       </td>
                     )}
 

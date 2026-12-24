@@ -23,10 +23,22 @@ export const statsSchema = z.object({
       inputTokens: z.number().int(),
       outputTokens: z.number().int(),
       comments: z.number().int(),
+      revertedJobs: z.number().int().default(0),
     }),
   ),
   /** Days per trend point. */
   trendBucketDays: z.number().int().positive(),
+  reverts: z
+    .object({
+      revertedJobs: z.number().int(),
+      completedJobs: z.number().int(),
+      revertRate: z.number().nullable(),
+    })
+    .default({
+      revertedJobs: 0,
+      completedJobs: 0,
+      revertRate: null,
+    }),
   verdicts: z.array(
     z.object({
       verdict: z.enum(reviewVerdicts).nullable(),
