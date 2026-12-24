@@ -52,23 +52,11 @@ describe("OpenAI provider adapter", () => {
   describe("isOpenAIReasoningModel", () => {
     it("returns true for OpenAI reasoning models including gpt-5, gateway prefixes, and fine-tunes", () => {
       const reasoningModels = [
-        "o1",
-        "o1-mini",
-        "o1-preview",
-        "o3",
-        "o3-mini",
-        "o4-mini",
-        "gpt-5",
-        "gpt-5-mini",
-        "gpt-5.1",
-        "gpt-6",
-        "gpt-6-preview",
-        "openai/o3-mini",
-        "azure/gpt-5",
-        "ft:o4-mini:org:name:abc",
-        "O1",
-        "O3-MINI",
-        "GPT-6-TURBO",
+        "o1", "o1-mini", "o1-preview", "o3", "o3-mini", "o4-mini", "o9", "o3.5",
+        "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5.1", "gpt-6", "gpt-6-preview",
+        "gpt-6.2", "openai/o3-mini", "azure/gpt-5", "openrouter/openai/gpt-6",
+        "ft:o4-mini:org:name:abc", "ft:openai/gpt-5:org:codra:xyz",
+        "  O1  ", "O3-MINI", "GPT-6-TURBO",
       ];
 
       for (const model of reasoningModels) {
@@ -81,17 +69,11 @@ describe("OpenAI provider adapter", () => {
 
     it("returns false for standard, chat, and non-OpenAI reasoning models", () => {
       const nonReasoningModels = [
-        "gpt-4o",
-        "gpt-4o-mini",
-        "gpt-5-chat-latest",
-        "gpt-4-turbo",
-        "gpt-3.5-turbo",
-        "chatgpt-4o-latest",
-        "claude-3-5-sonnet",
-        "gemini-2.5-flash",
-        "custom-reasoning",
-        "deepseek-reasoning",
-        "CUSTOM-MODEL-REASONING",
+        "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-5-chat", "gpt-5-chat-latest",
+        "gpt-6-chat", "openai/gpt-5-chat-latest", "ft:gpt-5-chat:org:codra:abc",
+        "gpt-4-turbo", "gpt-3.5-turbo", "chatgpt-4o-latest", "o0", "o10", "o1x",
+        "gpt-7", "gpt-50", "claude-3-5-sonnet", "gemini-2.5-flash",
+        "custom-model", "custom-reasoning", "deepseek-reasoning", "CUSTOM-MODEL-REASONING", "",
       ];
 
       for (const model of nonReasoningModels) {
@@ -209,25 +191,14 @@ describe("OpenAI provider adapter", () => {
       expect(body.response_format).toEqual({ type: "json_object" });
     });
 
-    it("constructs legacy user-only payload without response_format for o1-mini and o1-preview", async () => {
-      for (const model of ["o1-mini", "o1-preview", "openai/o1-mini"]) {
-        const fetchSpy = vi
-          .spyOn(globalThis, "fetch")
-          .mockResolvedValueOnce(mockOpenAiResponse());
-
-        await reviewWithOpenAI(
-          {
-            apiKey: "test-api-key",
-            baseUrl: "https://api.openai.com/v1",
-            providerName: "OpenAI",
-          },
-          model,
-          input,
-        );
-
+    it("constructs legacy user-only payload without response_format for o1-mini and o1-preview variants including fine-tunes", async () => {
+      for (const model of ["o1-mini", "o1-preview", "o1-mini-2024-09-12", "openai/o1-mini", "openai/o1-preview", "ft:o1-mini:org:codra:abc123"]) {
+        vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue(undefined);
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(mockOpenAiResponse());
+        await reviewWithOpenAI({ apiKey: "test-api-key", baseUrl: "https://api.openai.com/v1", providerName: "OpenAI" }, model, input);
         const body = getRequestBody(fetchSpy);
         expect(body.model).toBe(model);
-        expect(body.max_completion_tokens).toBeDefined();
+        expect(body.max_completion_tokens).toBe(8192);
         expect(body.temperature).toBeUndefined();
         expect(body.max_tokens).toBeUndefined();
         expect(body.response_format).toBeUndefined();
@@ -237,6 +208,27 @@ describe("OpenAI provider adapter", () => {
         expect(messages[0].role).toBe("user");
         expect(messages[0].content).toContain("You are a code reviewer.");
         expect(messages[0].content).toContain("Review this pull request diff.");
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("clamps outputBudgetTokens and falls back cleanly on zero or non-finite values", async () => {
+      const cases = [
+        ["o3-mini", 2048, "max_completion_tokens", 8192],
+        ["o3-mini", 12000, "max_completion_tokens", 12000],
+        ["o3-mini", 32000, "max_completion_tokens", 16384],
+        ["o3-mini", 0, "max_completion_tokens", 8192],
+        ["o3-mini", Number.NaN, "max_completion_tokens", 8192],
+        ["gpt-4o", 10000, "max_tokens", 10000],
+        ["gpt-4o-mini", 25000, "max_tokens", 16384],
+        ["gpt-4o-mini", 0, "max_tokens", 4096],
+        ["gpt-4o-mini", Number.POSITIVE_INFINITY, "max_tokens", 4096],
+      ] as const;
+      for (const [model, outputBudgetTokens, field, expected] of cases) {
+        vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue(undefined);
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(mockOpenAiResponse());
+        await reviewWithOpenAI({ apiKey: "test-api-key", baseUrl: "https://api.openai.com/v1", providerName: "OpenAI" }, model, { ...input, outputBudgetTokens });
+        expect(getRequestBody(fetchSpy)[field]).toBe(expected);
         vi.restoreAllMocks();
       }
     });
@@ -356,10 +348,29 @@ describe("OpenAI provider adapter", () => {
       expect((await requestBodyFor("gpt-6", "high")).reasoning_effort).toBe("high");
     });
 
-    it("omits reasoning_effort when unconfigured, off, or auto", async () => {
+    it("omits reasoning_effort when unconfigured, off, auto, or invalid and avoids provider-specific thinking toggles on OpenAI", async () => {
       expect(await requestBodyFor("o3")).not.toHaveProperty("reasoning_effort");
       expect(await requestBodyFor("o3", "auto")).not.toHaveProperty("reasoning_effort");
-      expect(await requestBodyFor("o3", "off")).not.toHaveProperty("reasoning_effort");
+
+      const offBody = await requestBodyFor("o3", "off");
+      expect(offBody).not.toHaveProperty("reasoning_effort");
+      expect(offBody).not.toHaveProperty("thinking");
+      expect(offBody).not.toHaveProperty("chat_template_kwargs");
+
+      for (const invalidBudget of [-5, Number.NaN]) {
+        const baseProfile = ModelProfileSchema.parse({
+          id: "o3", provider: "openai", displayName: "o3",
+          sampling: { temperature: 0.7 }, prompts: {}, schema: {}, limits: {}, verification: {},
+        });
+        vi.spyOn(ModelRegistryService.getInstance(), "findProfile").mockReturnValue({
+          ...baseProfile,
+          sampling: { ...baseProfile.sampling, thinkingBudget: invalidBudget as ModelSamplingConfig["thinkingBudget"] },
+        });
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(mockOpenAiResponse());
+        await reviewWithOpenAI({ apiKey: "test-api-key", baseUrl: "https://api.openai.com/v1", providerName: "OpenAI" }, "o3", input);
+        expect(getRequestBody(fetchSpy)).not.toHaveProperty("reasoning_effort");
+        vi.restoreAllMocks();
+      }
     });
 
     it("does not send reasoning_effort to standard models or legacy o1-mini/o1-preview", async () => {
