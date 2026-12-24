@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { Activity, ArrowUpRight, Cpu, MessageSquare } from "lucide-react";
-import { StatsGrid, type StatDelta } from "./stats-grid";
+import { Activity, ArrowUpRight, Cpu, MessageSquare, Undo2 } from "lucide-react";
+import { StatsGrid, type StatDelta, type StatsItem } from "./stats-grid";
 import { fmtStat } from "@codraoss/ui/utils";
 import { useIsDarkMode } from "@codraoss/ui/hooks";
 import type { StatsPayload } from "@codraoss/schema";
@@ -9,12 +9,13 @@ interface OverviewStatsProps {
   stats: StatsPayload | null;
 }
 
-// Bar color is card identity, not status (blue / purple / orange / rose rhythm).
+// Bar color is card identity, not status (blue / purple / orange / rose / amber rhythm).
 const ACCENTS = {
   reviews: { light: "#2563eb", dark: "#3b82f6" },
   input: { light: "#9333ea", dark: "#a855f7" },
   output: { light: "#ea580c", dark: "#f97316" },
   comments: { light: "#dc2626", dark: "#f87171" },
+  reverts: { light: "#d97706", dark: "#f59e0b" },
 } as const;
 
 /**
@@ -36,8 +37,8 @@ function computeDelta(series: number[]): StatDelta | null {
 }
 
 /**
- * The 4 overview KPI cards used on the Dashboard. Renders real daily trend data
- * as sparklines with a period-over-period delta, and skeletons while loading.
+ * The overview KPI cards used on the Dashboard. Renders real daily trend data
+ * as sparklines with a period-over-period delta (and revert rate counts), and skeletons while loading.
  */
 export function OverviewStats({ stats }: OverviewStatsProps) {
   const isDark = useIsDarkMode();
@@ -51,6 +52,7 @@ export function OverviewStats({ stats }: OverviewStatsProps) {
       inputTokens: trend.map((d) => d.inputTokens),
       outputTokens: trend.map((d) => d.outputTokens),
       comments: trend.map((d) => d.comments),
+      revertedJobs: trend.map((d) => d.revertedJobs ?? 0),
     };
   }, [stats]);
 
@@ -58,8 +60,13 @@ export function OverviewStats({ stats }: OverviewStatsProps) {
   const inputTokens = stats ? fmtStat(stats.totals.inputTokens) : null;
   const outputTokens = stats ? fmtStat(stats.totals.outputTokens) : null;
   const comments = stats ? fmtStat(stats.totals.comments) : null;
+  const reverts = stats?.reverts;
+  const revertRatePct =
+    reverts?.revertRate != null
+      ? (Math.round(reverts.revertRate * 1000) / 10).toString()
+      : null;
 
-  const items = [
+  const items: StatsItem[] = [
     {
       icon: Activity,
       label: "Total reviews",
@@ -99,6 +106,23 @@ export function OverviewStats({ stats }: OverviewStatsProps) {
       color: accent("comments"),
       trend: series.comments,
       delta: computeDelta(series.comments),
+    },
+    {
+      icon: Undo2,
+      label: "Revert rate",
+      value: stats ? (revertRatePct ?? "N/A") : null,
+      unit: revertRatePct !== null ? "%" : undefined,
+      color: accent("reverts"),
+      trend: series.revertedJobs,
+      footer: reverts ? (
+        <>
+          <span className="truncate text-ui-subtle">
+            {reverts.revertedJobs.toLocaleString()} /{" "}
+            {reverts.completedJobs.toLocaleString()} completed
+          </span>
+          <span className="shrink-0 text-ui-subtle/80">reverted</span>
+        </>
+      ) : null,
     },
   ];
 

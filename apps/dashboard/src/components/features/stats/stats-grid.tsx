@@ -22,6 +22,8 @@ export interface StatsItem {
   noun?: string;
   trend?: number[];
   delta?: StatDelta | null;
+  /** Custom footer content replacing the default period-over-period delta line. */
+  footer?: React.ReactNode;
 }
 
 interface StatsGridProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -36,7 +38,10 @@ export function StatsGrid({ items, className, ...props }: StatsGridProps) {
   return (
     <div
       className={cn(
-        "ui-font-sans grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4",
+        "ui-font-sans grid grid-cols-1 gap-4 sm:grid-cols-2",
+        items.length >= 5
+          ? "lg:grid-cols-3 xl:grid-cols-5"
+          : "lg:grid-cols-4",
         className,
       )}
       {...props}
@@ -57,6 +62,7 @@ function StatCard({
   noun,
   trend,
   delta,
+  footer,
 }: StatsItem) {
   const loading = value === null;
 
@@ -96,7 +102,12 @@ function StatCard({
       </div>
 
       {/* Footer: "Reviews Increased by" ..... ▲ +15%  vs prev. period */}
-      <StatFooter delta={delta} loading={loading} noun={noun} />
+      <StatFooter
+        delta={delta}
+        loading={loading}
+        noun={noun}
+        footer={footer}
+      />
     </div>
   );
 }
@@ -105,10 +116,12 @@ function StatFooter({
   delta,
   loading,
   noun,
+  footer,
 }: {
   delta?: StatDelta | null;
   loading: boolean;
   noun?: string;
+  footer?: React.ReactNode;
 }) {
   if (loading) {
     return (
@@ -117,6 +130,14 @@ function StatFooter({
       <div className="flex h-7 items-center justify-between px-0.5 pt-3">
         <Skeleton height={12} width={110} />
         <Skeleton height={12} width={80} />
+      </div>
+    );
+  }
+
+  if (footer !== undefined) {
+    return (
+      <div className="flex h-7 items-center justify-between gap-2 px-0.5 pt-3 text-xs">
+        {footer}
       </div>
     );
   }

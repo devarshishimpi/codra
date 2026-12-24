@@ -1,4 +1,5 @@
-﻿import { Button, ConfirmDialog } from "@codraoss/ui";
+﻿import { Badge, badgeVariants, Button, ConfirmDialog } from "@codraoss/ui";
+import { cn } from "@codraoss/ui/utils";
 import { useState } from "react";
 import type { ComponentType } from "react";
 import { Link } from "react-router-dom";
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   Terminal,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import type { ButtonProps } from "@codraoss/ui";
 import { UpdatesEmailPrompt } from "@client/components/shared/updates-email-prompt";
@@ -206,6 +208,27 @@ export function JobHeader({
               />
             </a>
             {job.verdict && <VerdictPill verdict={job.verdict} />}
+            {job.outcome === "reverted" &&
+              (job.revertedByPrNumber != null ? (
+                <a
+                  href={`https://github.com/${job.owner}/${job.repo}/pull/${job.revertedByPrNumber}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Reverted by PR #${job.revertedByPrNumber}`}
+                  className={cn(
+                    badgeVariants({ variant: "danger" }),
+                    "shrink-0 transition-opacity hover:opacity-80",
+                  )}
+                >
+                  <Undo2 size={11} strokeWidth={2.25} className="shrink-0" />
+                  <span>Reverted · PR #{job.revertedByPrNumber}</span>
+                </a>
+              ) : (
+                <Badge variant="danger" className="shrink-0" title="Reverted">
+                  <Undo2 size={11} strokeWidth={2.25} className="shrink-0" />
+                  <span>Reverted</span>
+                </Badge>
+              ))}
           </h1>
 
           {/* Coordinates, in one readable line rather than a row of chips. */}

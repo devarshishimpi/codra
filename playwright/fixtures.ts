@@ -165,6 +165,7 @@ const trend = Array.from({ length: 14 }, (_, index) => {
     inputTokens: (index + 1) * 100,
     outputTokens: (index + 1) * 45,
     comments: index % 3,
+    revertedJobs: 0,
   };
 });
 
@@ -177,6 +178,11 @@ export const statsFixture: StatsPayload = {
   },
   trend,
   trendBucketDays: 1,
+  reverts: {
+    revertedJobs: 0,
+    completedJobs: 9,
+    revertRate: 0,
+  },
   verdicts: [
     { verdict: "approve", count: 8 },
     { verdict: "comment", count: 4 },

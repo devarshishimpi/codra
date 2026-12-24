@@ -52,6 +52,8 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
       input_tokens: number;
       output_tokens: number;
       comments: number;
+      completed_jobs: number;
+      reverted_jobs: number;
     }>(
       env,
       `
@@ -59,7 +61,9 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
           COUNT(*)::int AS jobs,
           COALESCE(SUM(total_input_tokens), 0)::int AS input_tokens,
           COALESCE(SUM(total_output_tokens), 0)::int AS output_tokens,
-          COALESCE(SUM(comment_count), 0)::int AS comments
+          COALESCE(SUM(comment_count), 0)::int AS comments,
+          COUNT(*) FILTER (WHERE status = 'done')::int AS completed_jobs,
+          COUNT(*) FILTER (WHERE status = 'done' AND outcome = 'reverted')::int AS reverted_jobs
         FROM jobs
         WHERE created_at >= now() - ($1::int * interval '1 day')
       `,
@@ -74,6 +78,7 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
       input_tokens: number;
       output_tokens: number;
       comments: number;
+      reverted_jobs: number;
     }>(
       env,
       `
@@ -95,7 +100,8 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
           COUNT(j.id)::int AS jobs,
           COALESCE(SUM(j.total_input_tokens), 0)::int AS input_tokens,
           COALESCE(SUM(j.total_output_tokens), 0)::int AS output_tokens,
-          COALESCE(SUM(j.comment_count), 0)::int AS comments
+          COALESCE(SUM(j.comment_count), 0)::int AS comments,
+          COUNT(*) FILTER (WHERE j.outcome = 'reverted')::int AS reverted_jobs
         FROM buckets bk
         LEFT JOIN jobs j
           ON j.created_at >= now() - ($1::int * interval '1 day')
@@ -192,6 +198,10 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
     ),
   ]);
 
+  const completedJobs = totals?.completed_jobs ?? 0;
+  const revertedJobs = totals?.reverted_jobs ?? 0;
+  const revertRate = completedJobs > 0 ? revertedJobs / completedJobs : null;
+
   return statsSchema.parse({
     totals: {
       jobs: totals?.jobs ?? 0,
@@ -206,8 +216,14 @@ export async function getStats(env: DbEnv, days = 30, timeZone = "UTC") {
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
       comments: row.comments,
+      revertedJobs: row.reverted_jobs,
     })),
     trendBucketDays: bucketDays,
+    reverts: {
+      revertedJobs,
+      completedJobs,
+      revertRate,
+    },
     verdicts: verdictRows.map((row) => ({
       verdict: row.verdict,
       count: row.count,

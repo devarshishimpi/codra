@@ -15,6 +15,7 @@ function getTone(value: string): BadgeVariant {
       return "warning";
     case "failed":
     case "request_changes":
+    case "reverted":
       return "danger";
     case "queued":
     case "superseded":
