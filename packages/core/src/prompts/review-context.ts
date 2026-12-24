@@ -163,11 +163,11 @@ function inferScope(entry: RepoGuidanceEntry): string {
 function sanitizeGuidanceContent(content: string): string {
   return content
     .replace(
-      /<(\/?\s*(?:untrusted_repository_guidance|guidance_file)\b)/gi,
+      /<(\s*\/?\s*(?:untrusted_repository_guidance|guidance_file)\b)/gi,
       "&lt;$1",
     )
     .replace(/=====\s*FILE\s+/g, "===== [FILE] ")
-    .replace(/^Language:/gm, "Guidance-Language:");
+    .replace(/^\s*Language:/gim, "Guidance-Language:");
 }
 
 export function renderRepoGuidanceBlock(
@@ -194,16 +194,17 @@ export function renderRepoGuidanceBlock(
     if (entry.content.includes("\0") || entry.content.trim().length === 0) {
       continue;
     }
-    if (entry.content.length > maxFileChars) continue;
-    if (usedChars + entry.content.length > maxTotalChars) continue;
 
     const safePath = sanitizeAttribute(entry.path);
     const safeScope = sanitizeAttribute(inferScope(entry));
     const safeContent = sanitizeGuidanceContent(entry.content);
+    if (safeContent.length > maxFileChars) continue;
+    if (usedChars + safeContent.length > maxTotalChars) continue;
+
     renderedFiles.push(
       `<guidance_file path="${safePath}" scope="${safeScope}">\n${safeContent}\n</guidance_file>`,
     );
-    usedChars += entry.content.length;
+    usedChars += safeContent.length;
   }
 
   if (renderedFiles.length === 0) return null;

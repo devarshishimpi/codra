@@ -16,7 +16,8 @@ import {
   type GuidanceFile,
 } from "../../packages/core/src/review/guidance";
 import { runReview } from "@codraoss/core";
-import { createInMemoryRuntime } from "../../packages/core/test/in-memory";
+import { loadPhaseRepoGuidance } from "../../packages/core/src/review/phase-file-task";
+import { createInMemoryRuntime, makeJob } from "../../packages/core/test/in-memory";
 import { consoleLogger, setLoggerSink } from "../../packages/core/src/logger";
 import type { ReviewGitProvider } from "@codraoss/core/ports";
 
@@ -160,35 +161,18 @@ describe("repo guidance discovery and scoping", () => {
     });
 
     expect(selectGuidanceForFile(loaded, "README.md").map((f) => f.path)).toEqual(["AGENTS.md"]);
-    expect(selectGuidanceForFile(loaded, "packages/package.json").map((f) => f.path)).toEqual([
-      "AGENTS.md",
-      "packages/AGENTS.md",
-    ]);
+    expect(selectGuidanceForFile(loaded, "packages/package.json").map((f) => f.path)).toEqual(["AGENTS.md", "packages/AGENTS.md"]);
     expect(selectGuidanceForFile(loaded, "packages/core/package.json").map((f) => f.path)).toEqual([
-      "AGENTS.md",
-      "packages/AGENTS.md",
-      "packages/core/CODRA.md",
+      "AGENTS.md", "packages/AGENTS.md", "packages/core/CODRA.md",
     ]);
-    expect(
-      selectGuidanceForFile(loaded, "packages/core/src/review/guidance.ts").map((f) => f.path),
-    ).toEqual([
-      "AGENTS.md",
-      "packages/AGENTS.md",
-      "packages/core/CODRA.md",
-      "packages/core/src/AGENTS.md",
+    expect(selectGuidanceForFile(loaded, "packages/core/src/review/guidance.ts").map((f) => f.path)).toEqual([
+      "AGENTS.md", "packages/AGENTS.md", "packages/core/CODRA.md", "packages/core/src/AGENTS.md",
     ]);
     expect(isGuidanceInScope("packages/core", "packages/core-extra/index.ts")).toBe(false);
     expect(
-      selectGuidanceForFiles(loaded, [
-        "packages/core/src/review/guidance.ts",
-        "apps/worker/src/index.ts",
-      ]).map((f) => f.path),
+      selectGuidanceForFiles(loaded, ["packages/core/src/review/guidance.ts", "apps/worker/src/index.ts"]).map((f) => f.path),
     ).toEqual([
-      "AGENTS.md",
-      "packages/AGENTS.md",
-      "apps/worker/CODRA.md",
-      "packages/core/CODRA.md",
-      "packages/core/src/AGENTS.md",
+      "AGENTS.md", "packages/AGENTS.md", "apps/worker/CODRA.md", "packages/core/CODRA.md", "packages/core/src/AGENTS.md",
     ]);
 
     const unordered: GuidanceFile[] = [
@@ -196,16 +180,8 @@ describe("repo guidance discovery and scoping", () => {
       { path: "CODRA.md", directory: "", depth: 0, filename: "CODRA.md", content: "b", charCount: 1 },
       { path: "AGENTS.md", directory: "", depth: 0, filename: "AGENTS.md", content: "a", charCount: 1 },
     ];
-    expect(selectGuidanceForFile(unordered, "packages/core/a.ts").map((f) => f.path)).toEqual([
-      "AGENTS.md",
-      "CODRA.md",
-      "packages/core/CODRA.md",
-    ]);
-    expect(selectGuidanceForFiles(unordered, ["packages/core/a.ts"]).map((f) => f.path)).toEqual([
-      "AGENTS.md",
-      "CODRA.md",
-      "packages/core/CODRA.md",
-    ]);
+    expect(selectGuidanceForFile(unordered, "packages/core/a.ts").map((f) => f.path)).toEqual(["AGENTS.md", "CODRA.md", "packages/core/CODRA.md"]);
+    expect(selectGuidanceForFiles(unordered, ["packages/core/a.ts"]).map((f) => f.path)).toEqual(["AGENTS.md", "CODRA.md", "packages/core/CODRA.md"]);
   });
 
   it("enforces per-file and total guidance size limits without failing", async () => {
@@ -414,20 +390,37 @@ describe("repo guidance discovery and scoping", () => {
     return { runtime, recorded, receivedGuidance, jobId: [...recorded.jobs.keys()][0] };
   }
 
-  it("wires folder-scoped guidance from review phase to ReviewModel, caches in KV, and tolerates fetch failures", async () => {
+  it("wires folder-scoped guidance from review phase to ReviewModel, caches in KV, and handles edge cache cases", async () => {
     const repoFiles: Record<string, string> = { "AGENTS.md": "Root rule", "src/CODRA.md": "Src rule", "other/AGENTS.md": "Other rule" };
     const getRepoFile = vi.fn(async (_o: string, _r: string, path: string) => repoFiles[path] ?? null);
     const okRun = setupGuidanceReviewTest(getRepoFile);
     await runReview(okRun.runtime, { deliveryId: "del-guidance-1", jobId: okRun.jobId, phase: "review" });
     expect(okRun.receivedGuidance).toHaveLength(1);
     expect((okRun.receivedGuidance[0] as GuidanceFile[]).map((g) => g.path)).toEqual(["AGENTS.md", "src/CODRA.md"]);
-    expect([...okRun.recorded.kv.keys()].filter((k) => k.startsWith("guidance:"))).toHaveLength(1);
+    const [cacheKey] = [...okRun.recorded.kv.keys()].filter((k) => k.startsWith("guidance:"));
+    expect(cacheKey).toBeDefined();
 
     const callsBeforeContinuation = getRepoFile.mock.calls.length;
     okRun.recorded.fileReviews.clear();
     await runReview(okRun.runtime, { deliveryId: "del-guidance-1", jobId: okRun.jobId, phase: "review" });
     expect(getRepoFile.mock.calls.length).toBe(callsBeforeContinuation);
     expect((okRun.receivedGuidance[1] as GuidanceFile[]).map((g) => g.path)).toEqual(["AGENTS.md", "src/CODRA.md"]);
+
+    // Invalid cached guidance entry shape falls back to fetching from GitHub.
+    await okRun.runtime.kv.put(cacheKey, JSON.stringify({ files: [{ path: "AGENTS.md", directory: 123 }] }));
+    const freshAfterInvalid = await loadPhaseRepoGuidance(
+      okRun.runtime, makeJob({ id: okRun.jobId }), { getRepoFile }, "a".repeat(40), [{ path: "src/retry.ts" }], okRun.runtime.createTokenTracker(),
+    );
+    expect(freshAfterInvalid?.files.map((f) => f.path)).toEqual(["AGENTS.md", "src/CODRA.md"]);
+
+    // Tight-budget continuation that truncates requests must not poison KV cache.
+    const kvPut = vi.spyOn(okRun.runtime.kv, "put");
+    const tightTracker = { ...okRun.runtime.createTokenTracker(), remainingSafeBudget: () => 8 } as ReturnType<typeof okRun.runtime.createTokenTracker>;
+    const tight = await loadPhaseRepoGuidance(
+      okRun.runtime, makeJob({ id: "tight-job" }), { getRepoFile }, "b".repeat(40), [{ path: "src/nested/a.ts" }], tightTracker,
+    );
+    expect(tight?.requestsTruncated).toBe(true);
+    expect(kvPut).not.toHaveBeenCalled();
 
     const errRun = setupGuidanceReviewTest(vi.fn(async () => { throw new Error("GitHub 503"); }));
     await runReview(errRun.runtime, { deliveryId: "del-guidance-2", jobId: errRun.jobId, phase: "review" });

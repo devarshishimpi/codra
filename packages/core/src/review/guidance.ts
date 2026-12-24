@@ -262,15 +262,25 @@ export function selectGuidanceForFiles(
   return fitGuidanceWithinBudget(scoped, options);
 }
 
+function normalizeGuidanceBudget(options?: GuidanceBudgetOptions): {
+  maxFileChars: number;
+  maxTotalChars: number;
+} {
+  return {
+    maxFileChars: normalizeLimit(options?.maxFileChars, DEFAULT_MAX_GUIDANCE_FILE_CHARS),
+    maxTotalChars: normalizeLimit(options?.maxTotalChars, DEFAULT_MAX_GUIDANCE_TOTAL_CHARS),
+  };
+}
+
 /** Formats selected guidance files within size limits as untrusted repository context. */
 export function formatGuidanceFiles(
   files: readonly GuidanceFile[],
   options?: GuidanceBudgetOptions,
 ): string | null {
-  return renderRepoGuidanceBlock(fitGuidanceWithinBudget(files, options), {
-    maxFileChars: normalizeLimit(options?.maxFileChars, DEFAULT_MAX_GUIDANCE_FILE_CHARS),
-    maxTotalChars: normalizeLimit(options?.maxTotalChars, DEFAULT_MAX_GUIDANCE_TOTAL_CHARS),
-  });
+  return renderRepoGuidanceBlock(
+    fitGuidanceWithinBudget(files, options),
+    normalizeGuidanceBudget(options),
+  );
 }
 
 /** Selects and formats root + ancestor folder guidance applicable to `filePath`. */
@@ -279,7 +289,12 @@ export function formatGuidanceForFile(
   filePath: string,
   options?: GuidanceBudgetOptions,
 ): string | null {
-  return guidance ? formatGuidanceFiles(selectGuidanceForFile(guidance, filePath, options), options) : null;
+  return guidance
+    ? renderRepoGuidanceBlock(
+        selectGuidanceForFile(guidance, filePath, options),
+        normalizeGuidanceBudget(options),
+      )
+    : null;
 }
 
 /** Selects and formats deduplicated root + ancestor folder guidance applicable to `filePaths`. */
@@ -288,7 +303,12 @@ export function formatGuidanceForFiles(
   filePaths: ReadonlyArray<string | { path: string }>,
   options?: GuidanceBudgetOptions,
 ): string | null {
-  return guidance ? formatGuidanceFiles(selectGuidanceForFiles(guidance, filePaths, options), options) : null;
+  return guidance
+    ? renderRepoGuidanceBlock(
+        selectGuidanceForFiles(guidance, filePaths, options),
+        normalizeGuidanceBudget(options),
+      )
+    : null;
 }
 
 async function mapWithConcurrency<T, R>(

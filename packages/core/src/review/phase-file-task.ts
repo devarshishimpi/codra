@@ -20,6 +20,7 @@ import { DIFF_CACHE_TTL_SECONDS } from "../constants";
 import {
   DEFAULT_MAX_GUIDANCE_REQUESTS,
   loadRepoGuidance,
+  type GuidanceFile,
   type RepoGuidance,
 } from "./guidance";
 import type { PersistedReviewJob } from "./phase-control";
@@ -33,6 +34,25 @@ import {
 } from "./file-runner";
 
 const GUIDANCE_BUDGET_RESERVE = 6;
+
+function isValidCachedGuidanceFile(entry: unknown): entry is GuidanceFile {
+  if (!entry || typeof entry !== "object") return false;
+  const candidate = entry as Record<string, unknown>;
+  return (
+    typeof candidate.path === "string" &&
+    typeof candidate.directory === "string" &&
+    typeof candidate.content === "string"
+  );
+}
+
+function isValidCachedGuidance(parsed: unknown): parsed is RepoGuidance {
+  if (!parsed || typeof parsed !== "object") return false;
+  const candidate = parsed as Record<string, unknown>;
+  return (
+    Array.isArray(candidate.files) &&
+    candidate.files.every(isValidCachedGuidanceFile)
+  );
+}
 
 export async function loadPhaseRepoGuidance(
   env: Pick<ReviewRuntime, "kv">,
@@ -48,8 +68,11 @@ export async function loadPhaseRepoGuidance(
   try {
     const cached = await env.kv.get(cacheKey);
     if (cached != null) {
-      const parsed = JSON.parse(cached) as RepoGuidance;
-      if (parsed && Array.isArray(parsed.files)) return parsed;
+      const parsed: unknown = JSON.parse(cached);
+      if (isValidCachedGuidance(parsed)) return parsed;
+      logger.warn(
+        `Invalid cached repository guidance shape for job ${job.id}; fetching from GitHub`,
+      );
     }
   } catch (error) {
     logger.warn(
@@ -79,15 +102,21 @@ export async function loadPhaseRepoGuidance(
       { owner: job.owner, repo: job.repo, ref, files },
       { maxRequests },
     );
-    try {
-      await env.kv.put(cacheKey, JSON.stringify(guidance), {
-        expirationTtl: DIFF_CACHE_TTL_SECONDS,
-      });
-    } catch (error) {
-      logger.warn(
-        `Failed to cache repository guidance for job ${job.id}`,
-        error instanceof Error ? error : new Error(String(error)),
-      );
+    // Avoid poisoning the 6h KV cache when a tight-budget continuation truncated candidates.
+    const shouldCache = !(
+      guidance.requestsTruncated && maxRequests < DEFAULT_MAX_GUIDANCE_REQUESTS
+    );
+    if (shouldCache) {
+      try {
+        await env.kv.put(cacheKey, JSON.stringify(guidance), {
+          expirationTtl: DIFF_CACHE_TTL_SECONDS,
+        });
+      } catch (error) {
+        logger.warn(
+          `Failed to cache repository guidance for job ${job.id}`,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
     }
     return guidance;
   } catch (error) {
