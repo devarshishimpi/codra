@@ -74,6 +74,42 @@ export async function fetchPullRequestDiff(
   }
 }
 
+const MAX_COMPARE_FILES = 300;
+const MAX_COMPARE_COMMITS = 250;
+
+export type CompareDiffOptions = {
+  /** Return best-effort JSON diffs even when diverged, behind, or truncated. */
+  allowIncomplete?: boolean;
+};
+
+type CompareJsonPayload = {
+  status?: string;
+  total_commits?: number;
+  commits?: unknown[];
+  files?: DiffFileEntry[];
+};
+
+function assertCompleteComparePayload(
+  payload: CompareJsonPayload,
+  owner: string,
+  repo: string,
+  base: string,
+  head: string,
+): void {
+  if (payload.status === "diverged" || payload.status === "behind") {
+    throw new Error(
+      `Compare diff ${owner}/${repo} ${base}...${head} is ${payload.status}; cannot safely use as incremental diff`,
+    );
+  }
+  const fileCount = payload.files?.length ?? 0;
+  const commitCount = payload.total_commits ?? payload.commits?.length ?? 0;
+  if (fileCount >= MAX_COMPARE_FILES || commitCount >= MAX_COMPARE_COMMITS) {
+    throw new Error(
+      `Compare diff ${owner}/${repo} ${base}...${head} is truncated (${fileCount} files, ${commitCount} commits); cannot safely use as incremental diff`,
+    );
+  }
+}
+
 // Diff between commits, reconstructs expired KV cache.
 export async function fetchCompareDiff(
   ctx: GitHubRequestContext,
@@ -81,6 +117,7 @@ export async function fetchCompareDiff(
   repo: string,
   base: string,
   head: string,
+  options?: CompareDiffOptions,
 ) {
   const comparePath = `${repoApiPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
   try {
@@ -97,7 +134,7 @@ export async function fetchCompareDiff(
     );
   } catch (error) {
     if (!isDiffTooLargeError(error)) throw error;
-    // Best-effort diff rebuild via JSON file list (max 300 files).
+    // Best-effort diff rebuild via JSON file list (max 300 files / 250 commits).
     logger.warn(
       `Compare diff ${owner}/${repo} ${base}...${head} is over the line cap; rebuilding from the JSON file list`,
     );
@@ -105,7 +142,10 @@ export async function fetchCompareDiff(
       `getCompareFiles ${owner}/${repo} ${base}...${head}`,
       async () => {
         const response = await ctx.requestAndCheck(comparePath);
-        const payload = (await response.json()) as { files?: DiffFileEntry[] };
+        const payload = (await response.json()) as CompareJsonPayload;
+        if (!options?.allowIncomplete) {
+          assertCompleteComparePayload(payload, owner, repo, base, head);
+        }
         return buildUnifiedDiffFromFiles(payload.files ?? []);
       },
     );

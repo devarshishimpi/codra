@@ -5,7 +5,11 @@ import {
   type RepoConfig,
 } from "@codraoss/schema";
 import { shadowEvaluate } from "../finding-gates";
-import { applyIncrementalSummaryNote, getReviewDiffFiles } from "./incremental";
+import {
+  assertFinalizeDiffConsistent,
+  formatFinalReviewSummary,
+  getReviewDiffFiles,
+} from "./incremental";
 import type {
   ReviewFormatter,
   ReviewGitProvider,
@@ -20,7 +24,6 @@ import {
 import { FRESH_INVOCATION_YIELD_SECONDS } from "../constants";
 import { sendReviewTelemetry } from "./telemetry";
 import { applyFindingGates } from "./gate-pipeline";
-import { applyConvergenceSummaryNote } from "./convergence";
 import { recordPostedReviewOutcomes } from "./finalize-outcomes";
 import { resolveStaleThreads } from "./resolve-threads";
 
@@ -69,9 +72,10 @@ export async function runFinalizePhase(
   const config = (job.configSnapshot ?? defaultRepoConfig) as RepoConfig;
   const reviewSettings = await env.settings.getReviewSettings();
   const [diffResult, initialReviews] = await Promise.all([
-    getReviewDiffFiles(env, job, github, config, pr.head.sha, reviewSettings.maxFiles),
+    getReviewDiffFiles(env, job, github, config, pr.head.sha, reviewSettings.maxFiles, { phase: "finalize" }),
     env.fileReviews.getFileReviewsForJobs([job.id]),
   ]);
+  assertFinalizeDiffConsistent(diffResult, job, initialReviews);
   const { files, skipped: filesOverCap } = diffResult;
   let reviews = initialReviews;
 
@@ -219,27 +223,34 @@ export async function runFinalizePhase(
       : { status: "done" },
   );
 
-  const rawVerdict = formatter.summarizeVerdict([...finalComments, ...suppressedComments], hasFailures);
+  const rawVerdict = formatter.summarizeVerdict(
+    [...finalComments, ...suppressedComments],
+    hasFailures,
+  );
   const everythingWithheld =
-    finalComments.length === 0 && suppressedComments.length === 0 && (withheldByParser > 0 || omittedCount > 0);
-  const verdictSummary = everythingWithheld && rawVerdict.verdict === "approve" ? { ...rawVerdict, verdict: "comment" as const } : rawVerdict;
-  await env.jobs.updateJobStep(job.id, "Generating Summary", { status: "done" });
+    finalComments.length === 0 &&
+    suppressedComments.length === 0 &&
+    (withheldByParser > 0 || omittedCount > 0);
+  const verdictSummary =
+    everythingWithheld && rawVerdict.verdict === "approve"
+      ? { ...rawVerdict, verdict: "comment" as const }
+      : rawVerdict;
+  await env.jobs.updateJobStep(job.id, "Generating Summary", {
+    status: "done",
+  });
   await heartbeatAndCheckSuperseded(env, job.id, leaseOwner);
 
-  const formattedSummary = applyIncrementalSummaryNote(
-    applyConvergenceSummaryNote(
-      formatter.formatReviewOverview({
-        commitSha: pr.head.sha,
-        postedFindings: finalComments.length,
-        filesReviewed: files.length,
-        linesReviewed: files.reduce((sum, file) => sum + file.lineCount, 0),
-        withheldFindings: withheldByParser + droppedByFilters + droppedByVerification,
-        filesFailed: failedFileCount,
-      }),
-      convergence,
-    ),
+  const formattedSummary = formatFinalReviewSummary({
+    formatter,
+    commitSha: pr.head.sha,
+    postedFindings: finalComments.length,
+    files,
+    withheldFindings:
+      withheldByParser + droppedByFilters + droppedByVerification,
+    filesFailed: failedFileCount,
+    convergence,
     diffResult,
-  );
+  });
 
   // Skipped-file counts are dashboard information, not PR content: skips have more than one cause.
   if (filesOverCap > 0) {

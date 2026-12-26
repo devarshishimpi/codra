@@ -2,12 +2,16 @@ import { reviewMaxFilesRange, type RepoConfig } from "@codraoss/schema";
 import { logger } from "../logger";
 import { DIFF_CACHE_TTL_SECONDS } from "../constants";
 import type { FileDiff } from "../diff";
-import type { ReviewGitProvider, ReviewRuntime } from "../ports";
-import { getDiffFiles, getIncrementalDiffFiles } from "./diff-cache";
-
-const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/i;
+import type { ReviewFormatter, ReviewGitProvider, ReviewRuntime } from "../ports";
+import { applyConvergenceSummaryNote, type ConvergencePolicyDecision } from "./convergence";
+import {
+  getDiffFiles,
+  getIncrementalDiffFiles,
+  isValidCommitSha,
+} from "./diff-cache";
 
 export type ReviewDiffMode = "full" | "incremental";
+export type ReviewDiffPhase = "prepare" | "review" | "finalize";
 
 export type ReviewDiffResult = {
   files: FileDiff[];
@@ -16,18 +20,39 @@ export type ReviewDiffResult = {
   isIncremental: boolean;
   previousCommitSha: string | null;
   headSha: string | null;
+  modeStateUnknown?: boolean;
 };
 
-export function incrementalFallbackCacheKey(jobId: string): string {
-  return `diff:${jobId}:incremental-fallback`;
+export class IncrementalDiffUnavailableError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "IncrementalDiffUnavailableError";
+  }
+}
+
+export function reviewDiffModeCacheKey(jobId: string): string {
+  return `diff:${jobId}:mode`;
 }
 
 function normalizeSha(sha: string | null | undefined): string {
   return sha?.trim() ?? "";
 }
 
-function isValidCommitSha(sha: string): boolean {
-  return Boolean(sha) && COMMIT_SHA_RE.test(sha);
+async function persistDiffMode(
+  env: Pick<ReviewRuntime, "kv">,
+  jobId: string,
+  mode: ReviewDiffMode,
+): Promise<void> {
+  try {
+    await env.kv.put(reviewDiffModeCacheKey(jobId), mode, {
+      expirationTtl: DIFF_CACHE_TTL_SECONDS,
+    });
+  } catch (error) {
+    logger.warn(
+      `Failed to record review diff mode (${mode}) for job ${jobId}`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  }
 }
 
 async function loadFullDiff(
@@ -37,6 +62,7 @@ async function loadFullDiff(
   config: RepoConfig,
   maxFiles: number,
   headSha: string,
+  modeStateUnknown = false,
 ): Promise<ReviewDiffResult> {
   const full = await getDiffFiles(env, job, github, config, maxFiles);
   return {
@@ -45,6 +71,7 @@ async function loadFullDiff(
     isIncremental: false,
     previousCommitSha: null,
     headSha: headSha || null,
+    ...(modeStateUnknown ? { modeStateUnknown: true } : {}),
   };
 }
 
@@ -53,9 +80,9 @@ async function loadFullDiff(
  * always agree on the reviewed file set.
  *
  * Uses `getIncrementalDiffFiles` only when `config.review.incremental === true`
- * and both `job.previousCommitSha` and `headSha` are valid hex SHAs. Any
- * failure (or missing/invalid SHA, or prior fallback marker in KV) falls back
- * gracefully to the full PR diff via `getDiffFiles`.
+ * and `job.previousCommitSha` and `headSha` are distinct valid hex SHAs.
+ * Persists the committed diff mode (`diff:<jobId>:mode`) so `review` and
+ * `finalize` never silently widen an incremental job to the full PR diff.
  */
 export async function getReviewDiffFiles(
   env: Pick<ReviewRuntime, "kv">,
@@ -66,36 +93,59 @@ export async function getReviewDiffFiles(
     prNumber: number;
     commitSha?: string | null;
     previousCommitSha?: string | null;
+    fileCount?: number | null;
   },
   github: Pick<ReviewGitProvider, "getPullRequestDiff" | "getCompareDiff">,
   config: RepoConfig,
   prHeadSha: string | null | undefined,
   maxFiles: number = reviewMaxFilesRange.default,
+  options?: { phase?: ReviewDiffPhase },
 ): Promise<ReviewDiffResult> {
+  const phase = options?.phase ?? "prepare";
   const prevSha = normalizeSha(job.previousCommitSha);
   const headSha = normalizeSha(job.commitSha || prHeadSha);
 
   if (
     config.review.incremental !== true ||
     !isValidCommitSha(prevSha) ||
-    !isValidCommitSha(headSha)
+    !isValidCommitSha(headSha) ||
+    prevSha.toLowerCase() === headSha.toLowerCase()
   ) {
     return loadFullDiff(env, job, github, config, maxFiles, headSha);
   }
 
-  const fallbackKey = incrementalFallbackCacheKey(job.id);
+  let storedMode: string | null = null;
+  let modeReadFailed = false;
   try {
-    const fallbackMarker = await env.kv.get(fallbackKey);
-    if (fallbackMarker != null) {
-      return loadFullDiff(env, job, github, config, maxFiles, headSha);
-    }
+    storedMode = await env.kv.get(reviewDiffModeCacheKey(job.id));
   } catch (error) {
+    modeReadFailed = true;
     logger.warn(
-      `Failed to read incremental fallback state for job ${job.id}; proceeding with incremental diff attempt`,
+      `Failed to read review diff mode for job ${job.id}; falling back to full PR diff`,
       error instanceof Error ? error : new Error(String(error)),
     );
   }
 
+  if (modeReadFailed) {
+    if (phase === "prepare") {
+      await persistDiffMode(env, job.id, "full");
+    }
+    return loadFullDiff(
+      env,
+      job,
+      github,
+      config,
+      maxFiles,
+      headSha,
+      phase === "finalize",
+    );
+  }
+
+  if (storedMode === "full") {
+    return loadFullDiff(env, job, github, config, maxFiles, headSha);
+  }
+
+  const modeCommittedIncremental = storedMode === "incremental";
   try {
     const incremental = await getIncrementalDiffFiles(
       env,
@@ -106,6 +156,9 @@ export async function getReviewDiffFiles(
       headSha,
       maxFiles,
     );
+    if (!modeCommittedIncremental && phase === "prepare") {
+      await persistDiffMode(env, job.id, "incremental");
+    }
     return {
       ...incremental,
       mode: "incremental",
@@ -114,26 +167,71 @@ export async function getReviewDiffFiles(
       headSha,
     };
   } catch (error) {
+    const range = `${prevSha.slice(0, 7)}..${headSha.slice(0, 7)}`;
+    if (modeCommittedIncremental && phase !== "prepare") {
+      logger.warn(
+        `Incremental diff unavailable for job ${job.id} (${range}) during ${phase}; refusing to widen to full PR diff`,
+        {
+          jobId: job.id,
+          phase,
+          previousCommitSha: prevSha,
+          headSha,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      throw new IncrementalDiffUnavailableError(
+        `Incremental diff for job ${job.id} (${range}) is no longer available during ${phase}; refusing to widen to the full PR diff.`,
+        { cause: error },
+      );
+    }
+
     logger.warn(
-      `Failed to fetch incremental diff for job ${job.id} (${prevSha.slice(0, 7)}..${headSha.slice(0, 7)}); falling back to full PR diff`,
+      `Failed to fetch incremental diff for job ${job.id} (${range}); falling back to full PR diff`,
       {
         jobId: job.id,
+        phase,
         previousCommitSha: prevSha,
         headSha,
         error: error instanceof Error ? error.message : String(error),
       },
     );
-    try {
-      await env.kv.put(fallbackKey, "1", {
-        expirationTtl: DIFF_CACHE_TTL_SECONDS,
-      });
-    } catch (kvError) {
-      logger.warn(
-        `Failed to record incremental diff fallback for job ${job.id}`,
-        kvError instanceof Error ? kvError : new Error(String(kvError)),
-      );
-    }
-    return loadFullDiff(env, job, github, config, maxFiles, headSha);
+    await persistDiffMode(env, job.id, "full");
+    const unknownPriorMode =
+      phase === "finalize" && storedMode == null && (job.fileCount ?? 0) > 0;
+    return loadFullDiff(
+      env,
+      job,
+      github,
+      config,
+      maxFiles,
+      headSha,
+      unknownPriorMode,
+    );
+  }
+}
+
+/**
+ * Guard against marking unrelated PR files as failed during `finalize` when
+ * diff-mode KV state could not be read or was evicted and the fallback full PR
+ * diff size disagrees with the prepared `job.fileCount`.
+ */
+export function assertFinalizeDiffConsistent(
+  diffResult: ReviewDiffResult,
+  job: { id: string; fileCount?: number | null },
+  existingReviews: ReadonlyArray<{ file_path: string }>,
+): void {
+  if (!diffResult.modeStateUnknown) return;
+  const preparedCount = job.fileCount ?? 0;
+  if (preparedCount <= 0) return;
+
+  const reviewedPaths = new Set(existingReviews.map((r) => r.file_path));
+  const wouldMarkMissing = diffResult.files.some(
+    (file) => !reviewedPaths.has(file.path),
+  );
+  if (wouldMarkMissing && diffResult.files.length !== preparedCount) {
+    throw new IncrementalDiffUnavailableError(
+      `Cannot verify review diff mode for job ${job.id} during finalize (prepared ${preparedCount} files, full PR diff has ${diffResult.files.length}); refusing to mark unrelated files failed.`,
+    );
   }
 }
 
@@ -164,4 +262,34 @@ export function applyIncrementalSummaryNote(
     diffResult.previousCommitSha,
     diffResult.headSha,
   )}`;
+}
+
+export function formatFinalReviewSummary(input: {
+  formatter: Pick<ReviewFormatter, "formatReviewOverview">;
+  commitSha: string;
+  postedFindings: number;
+  files: ReadonlyArray<{ lineCount: number }>;
+  withheldFindings: number;
+  filesFailed: number;
+  convergence: Pick<
+    ConvergencePolicyDecision,
+    "action" | "reviewRound" | "maxReviewRounds"
+  >;
+  diffResult: Pick<
+    ReviewDiffResult,
+    "isIncremental" | "previousCommitSha" | "headSha"
+  >;
+}): string {
+  const overview = input.formatter.formatReviewOverview({
+    commitSha: input.commitSha,
+    postedFindings: input.postedFindings,
+    filesReviewed: input.files.length,
+    linesReviewed: input.files.reduce((sum, file) => sum + file.lineCount, 0),
+    withheldFindings: input.withheldFindings,
+    filesFailed: input.filesFailed,
+  });
+  return applyIncrementalSummaryNote(
+    applyConvergenceSummaryNote(overview, input.convergence),
+    input.diffResult,
+  );
 }

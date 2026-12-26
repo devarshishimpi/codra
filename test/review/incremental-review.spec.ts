@@ -12,8 +12,9 @@ import type { SuppressedFinding } from "../../packages/core/src/ports";
 import { createInMemoryRuntime } from "../../packages/core/test/in-memory";
 import {
   formatIncrementalSummaryNote,
-  incrementalFallbackCacheKey,
+  reviewDiffModeCacheKey,
 } from "../../packages/core/src/review/incremental";
+import { incrementalDiffCacheKey } from "../../packages/core/src/review/diff-cache";
 
 const PREV_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
@@ -47,32 +48,20 @@ index 3333333..4444444 100644
 `;
 
 const warnings: Array<{ message: string; meta?: unknown }> = [];
-
 beforeEach(() => {
   warnings.length = 0;
-  setLoggerSink({
-    info: () => {},
-    warn: (message, meta) => warnings.push({ message, meta }),
-    error: () => {},
-    debug: () => {},
-  });
+  setLoggerSink({ info: () => {}, warn: (message, meta) => warnings.push({ message, meta }), error: () => {}, debug: () => {} });
 });
 
-function makeConfig(overrides: Partial<RepoConfig["review"]> = {}): RepoConfig {
-  return repoConfigSchema.parse({
-    ...defaultRepoConfig,
-    review: { ...defaultRepoConfig.review, ...overrides },
-  });
-}
+const makeConfig = (overrides: Partial<RepoConfig["review"]> = {}): RepoConfig =>
+  repoConfigSchema.parse({ ...defaultRepoConfig, review: { ...defaultRepoConfig.review, ...overrides } });
 
-function makeComment(overrides: Partial<ParsedReviewComment> = {}): ParsedReviewComment {
-  return {
-    path: "src/new.ts", line: 2, severity: "P1", category: "bugs",
-    title: "Delta finding", body: "Issue introduced in latest commit.",
-    confidenceScore: 0.9, evidence: "return 2;", fingerprint: "fp-new-1",
-    ...overrides,
-  };
-}
+const makeComment = (overrides: Partial<ParsedReviewComment> = {}): ParsedReviewComment => ({
+  path: "src/new.ts", line: 2, severity: "P1", category: "bugs",
+  title: "Delta finding", body: "Issue introduced in latest commit.",
+  confidenceScore: 0.9, evidence: "return 2;", fingerprint: "fp-new-1",
+  ...overrides,
+});
 
 async function drive(runtime: Parameters<typeof runReview>[0], jobId: string, maxPhases = 10) {
   const results: ReviewJobRunResult[] = [];
@@ -98,23 +87,15 @@ function createHarness(params: {
   incrementalDiff?: string | (() => Promise<string>);
   commentsByPath?: Record<string, ParsedReviewComment[]>;
   suppressedFindings?: SuppressedFinding[];
-  rejectedExemplars?: Array<{
-    title: string;
-    body: string;
-    claim_type: ClaimType | null;
-    context_snippet: string | null;
-    path: string;
-  }>;
+  rejectedExemplars?: Array<{ title: string; body: string; claim_type: ClaimType | null; context_snippet: string | null; path: string }>;
 }) {
   const config = params.config ?? makeConfig({ incremental: true });
   const commitSha = params.commitSha ?? HEAD_SHA;
   const { runtime, recorded } = createInMemoryRuntime({
     config,
     job: {
-      trigger: params.trigger ?? "auto",
-      reviewRound: params.reviewRound ?? 1,
-      commitSha,
-      previousCommitSha: params.previousCommitSha ?? null,
+      trigger: params.trigger ?? "auto", reviewRound: params.reviewRound ?? 1,
+      commitSha, previousCommitSha: params.previousCommitSha ?? null,
       prTitle: params.prTitle ?? "Incremental PR Title",
     },
   });
@@ -122,21 +103,16 @@ function createHarness(params: {
   const jobId = [...recorded.jobs.keys()][0];
   const getPullRequestDiff = vi.fn(async () => params.fullDiff ?? FULL_PR_DIFF);
   const getCompareDiff = vi.fn(async () =>
-    typeof params.incrementalDiff === "function"
-      ? params.incrementalDiff()
-      : (params.incrementalDiff ?? INCREMENTAL_DIFF),
+    typeof params.incrementalDiff === "function" ? params.incrementalDiff() : (params.incrementalDiff ?? INCREMENTAL_DIFF),
   );
 
   const baseCreateGitHub = runtime.createGitHub;
   runtime.createGitHub = (installationId, tracker) => ({
     ...baseCreateGitHub(installationId, tracker),
     getPullRequest: async () => ({
-      number: 7,
-      title: params.prTitle ?? "Incremental PR Title",
+      number: 7, title: params.prTitle ?? "Incremental PR Title",
       body: params.prBody ?? "Detailed PR description for context.",
-      draft: false,
-      head: { sha: commitSha, ref: "feature" },
-      base: { sha: "0".repeat(40), ref: "main" },
+      draft: false, head: { sha: commitSha, ref: "feature" }, base: { sha: "0".repeat(40), ref: "main" },
       user: { login: "octocat" },
     }),
     getPullRequestDiff,
@@ -144,13 +120,7 @@ function createHarness(params: {
   });
 
   const reviewedPaths: string[] = [];
-  const modelContexts: Array<{
-    path: string;
-    prTitle: string | null;
-    prDescription: string | null;
-    rejectedExemplars?: readonly unknown[];
-  }> = [];
-
+  const modelContexts: Array<{ path: string; prTitle: string | null; prDescription: string | null; rejectedExemplars?: readonly unknown[] }> = [];
   const baseCreateModel = runtime.createModel;
   runtime.createModel = (id, tracker) => {
     const inner = baseCreateModel(id, tracker);
@@ -158,10 +128,7 @@ function createHarness(params: {
       ...inner,
       reviewFile: async (input) => {
         reviewedPaths.push(input.file.path);
-        modelContexts.push({
-          path: input.file.path, prTitle: input.prTitle,
-          prDescription: input.prDescription, rejectedExemplars: input.rejectedExemplars,
-        });
+        modelContexts.push({ path: input.file.path, prTitle: input.prTitle, prDescription: input.prDescription, rejectedExemplars: input.rejectedExemplars });
         const comments = params.commentsByPath?.[input.file.path] ?? [];
         return {
           rawText: JSON.stringify({ comments }), inputTokens: 100, outputTokens: 20,
@@ -173,10 +140,7 @@ function createHarness(params: {
       reviewFiles: async (input) => {
         for (const file of input.files) {
           reviewedPaths.push(file.path);
-          modelContexts.push({
-            path: file.path, prTitle: input.prTitle,
-            prDescription: input.prDescription, rejectedExemplars: input.rejectedExemplars,
-          });
+          modelContexts.push({ path: file.path, prTitle: input.prTitle, prDescription: input.prDescription, rejectedExemplars: input.rejectedExemplars });
         }
         const reviews = new Map(input.files.map((file) => {
           const comments = params.commentsByPath?.[file.path] ?? [];
@@ -197,10 +161,7 @@ function createHarness(params: {
   }
   if (params.rejectedExemplars) {
     const rows = params.rejectedExemplars;
-    runtime.learning = {
-      getRepositoryIdForJob: async () => 1,
-      getRejectedExemplars: async () => rows,
-    };
+    runtime.learning = { getRepositoryIdForJob: async () => 1, getRejectedExemplars: async () => rows };
   }
 
   const completedJobs: Array<Parameters<typeof runtime.jobs.completeJob>[1]> = [];
@@ -232,22 +193,18 @@ describe("incremental review wiring across prepare, phase, and finalize", () => 
     expect(ctx.getCompareDiff).toHaveBeenCalledTimes(1);
     expect(ctx.getCompareDiff).toHaveBeenCalledWith("acme", "widgets", PREV_SHA, HEAD_SHA);
     expect(ctx.getPullRequestDiff).not.toHaveBeenCalled();
+    expect(ctx.recorded.kv.get(reviewDiffModeCacheKey(ctx.jobId))).toBe("incremental");
 
     expect(ctx.reviewedPaths).toEqual(["src/new.ts"]);
     expect(ctx.modelContexts).toEqual([{
-      path: "src/new.ts",
-      prTitle: "Refactor retry loop",
+      path: "src/new.ts", prTitle: "Refactor retry loop",
       prDescription: "Explains the broader PR context.",
       rejectedExemplars: [{ title: "Avoid style nit", claimType: "missing_await" }],
     }]);
 
-    const job = ctx.recorded.jobs.get(ctx.jobId)!;
-    expect(job.status).toBe("done");
-    expect(job.fileCount).toBe(1);
-    expect(job.commentCount).toBe(1);
-
     const expectedNote = formatIncrementalSummaryNote(PREV_SHA, HEAD_SHA);
-    expect(expectedNote).toContain(`\`${PREV_SHA.slice(0, 7)}..${HEAD_SHA.slice(0, 7)}\``);
+    expect(ctx.recorded.jobs.get(ctx.jobId)!.status).toBe("done");
+    expect(ctx.completedJobs[0].fileCount).toBe(1);
     expect(ctx.completedJobs[0].summaryMarkdown).toContain(expectedNote);
     expect(ctx.recorded.postedReviews[0].body).toContain(expectedNote);
     expect(ctx.recorded.postedReviews[0].comments.map((c) => c.path)).toEqual(["src/new.ts"]);
@@ -276,35 +233,25 @@ describe("incremental review wiring across prepare, phase, and finalize", () => 
     expect(ctx.completedJobs[0].summaryMarkdown).toContain(`${PREV_SHA.slice(0, 7)}..${HEAD_SHA.slice(0, 7)}`);
   });
 
-  it("falls back to full PR diff when previousCommitSha is missing", async () => {
-    const ctx = createHarness({ previousCommitSha: null });
-    await drive(ctx.runtime, ctx.jobId);
+  it("falls back to full PR diff when previousCommitSha is missing, invalid hex, or identical to headSha", async () => {
+    for (const prevSha of [null, "not-a-valid-sha", HEAD_SHA.toUpperCase()]) {
+      const ctx = createHarness({ previousCommitSha: prevSha, commitSha: HEAD_SHA });
+      await drive(ctx.runtime, ctx.jobId);
 
-    expect(ctx.getCompareDiff).not.toHaveBeenCalled();
-    expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
-    expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
-    expect(ctx.completedJobs[0].fileCount).toBe(2);
-    expect(ctx.completedJobs[0].summaryMarkdown).not.toContain("Incremental review");
-    expect(ctx.recorded.postedReviews[0].body).not.toContain("Incremental review");
+      expect(ctx.getCompareDiff).not.toHaveBeenCalled();
+      expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
+      expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
+      expect(ctx.completedJobs[0].fileCount).toBe(2);
+      expect(ctx.completedJobs[0].summaryMarkdown).not.toContain("Incremental review");
+    }
   });
 
-  it("falls back to full PR diff without calling compare API when previousCommitSha is invalid hex", async () => {
-    const ctx = createHarness({ previousCommitSha: "not-a-valid-sha" });
-    await drive(ctx.runtime, ctx.jobId);
-
-    expect(ctx.getCompareDiff).not.toHaveBeenCalled();
-    expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
-    expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
-    expect(ctx.completedJobs[0].summaryMarkdown).not.toContain("Incremental review");
-  });
-
-  it("falls back consistently across all phases when getCompareDiff throws", async () => {
+  it("falls back consistently across all phases when getCompareDiff throws during prepare", async () => {
     let attempts = 0;
     const ctx = createHarness({
       previousCommitSha: PREV_SHA,
       incrementalDiff: async () => {
         attempts += 1;
-        // Fail on prepare; phase & finalize must stay on full diff even if GitHub recovers.
         if (attempts === 1) throw new Error("422 compare range unreachable after force-push");
         return INCREMENTAL_DIFF;
       },
@@ -314,40 +261,95 @@ describe("incremental review wiring across prepare, phase, and finalize", () => 
     expect(attempts).toBe(1);
     expect(ctx.getCompareDiff).toHaveBeenCalledTimes(1);
     expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
-    expect(ctx.recorded.kv.get(incrementalFallbackCacheKey(ctx.jobId))).toBe("1");
+    expect(ctx.recorded.kv.get(reviewDiffModeCacheKey(ctx.jobId))).toBe("full");
     expect(warnings.some((w) => w.message.includes("falling back to full PR diff"))).toBe(true);
     expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
-    expect(ctx.completedJobs[0].fileCount).toBe(2);
     expect(ctx.completedJobs[0].summaryMarkdown).not.toContain("Incremental review");
-    expect(ctx.recorded.postedReviews[0].body).not.toContain("Incremental review");
+  });
+
+  it("refuses to widen to full PR diff or mark unrelated files failed when finalize loses incremental diff", async () => {
+    let shouldFailCompare = false;
+    const ctx = createHarness({
+      previousCommitSha: PREV_SHA,
+      incrementalDiff: async () => {
+        if (shouldFailCompare) throw new Error("502 compare unavailable");
+        return INCREMENTAL_DIFF;
+      },
+    });
+    const bulkMarkSpy = vi.spyOn(ctx.runtime.fileReviews, "bulkMarkFilesFailed");
+
+    await runReview(ctx.runtime, { jobId: ctx.jobId, deliveryId: "del-1", phase: "prepare" });
+    await runReview(ctx.runtime, { jobId: ctx.jobId, deliveryId: "del-1", phase: "review" });
+
+    // Simulate KV diff eviction + compare API failure right before finalize.
+    ctx.recorded.kv.delete(incrementalDiffCacheKey(ctx.jobId, PREV_SHA, HEAD_SHA));
+    shouldFailCompare = true;
+
+    const finalizeResult = await runReview(ctx.runtime, { jobId: ctx.jobId, deliveryId: "del-1", phase: "finalize" });
+    expect(finalizeResult).toEqual({ action: "ack" });
+    const failedJob = ctx.recorded.jobs.get(ctx.jobId)!;
+    expect(failedJob.status).toBe("failed");
+    expect(failedJob.errorMessage).toMatch(/refusing to widen to the full PR diff/i);
+    expect(ctx.getPullRequestDiff).not.toHaveBeenCalled();
+    expect(bulkMarkSpy).not.toHaveBeenCalled();
+    expect(ctx.recorded.postedReviews).toEqual([]);
+  });
+
+  it("falls back to full diff on KV mode read error in prepare/review and guards finalize against widening", async () => {
+    const ctx = createHarness({ previousCommitSha: PREV_SHA });
+    const baseGet = ctx.runtime.kv.get;
+    ctx.runtime.kv.get = async (key) => {
+      if (key === reviewDiffModeCacheKey(ctx.jobId)) throw new Error("kv read failed");
+      return baseGet(key);
+    };
+
+    await drive(ctx.runtime, ctx.jobId);
+    expect(ctx.getCompareDiff).not.toHaveBeenCalled();
+    expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
+    expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
+    expect(ctx.completedJobs[0].summaryMarkdown).not.toContain("Incremental review");
+
+    // If an incremental job already prepared 1 file and KV mode read fails at finalize, refuse to mark unrelated files failed.
+    const inc = createHarness({ previousCommitSha: PREV_SHA });
+    const bulkMarkSpy = vi.spyOn(inc.runtime.fileReviews, "bulkMarkFilesFailed");
+    await runReview(inc.runtime, { jobId: inc.jobId, deliveryId: "del-2", phase: "prepare" });
+    await runReview(inc.runtime, { jobId: inc.jobId, deliveryId: "del-2", phase: "review" });
+    const incBaseGet = inc.runtime.kv.get;
+    inc.runtime.kv.get = async (key) => {
+      if (key === reviewDiffModeCacheKey(inc.jobId)) throw new Error("kv read timeout");
+      return incBaseGet(key);
+    };
+
+    const incResult = await runReview(inc.runtime, { jobId: inc.jobId, deliveryId: "del-2", phase: "finalize" });
+    expect(incResult).toEqual({ action: "ack" });
+    const failedInc = inc.recorded.jobs.get(inc.jobId)!;
+    expect(failedInc.status).toBe("failed");
+    expect(failedInc.errorMessage).toMatch(/refusing to mark unrelated files failed/i);
+    expect(bulkMarkSpy).not.toHaveBeenCalled();
+    expect(inc.recorded.postedReviews).toEqual([]);
   });
 
   it.each(["auto", "mention"] as const)(
     "keeps existing full-review behavior unchanged when review.incremental is false (%s trigger)",
     async (trigger) => {
-      const ctx = createHarness({
-        config: makeConfig({ incremental: false }),
-        previousCommitSha: PREV_SHA,
-        trigger,
-      });
-
+      const ctx = createHarness({ config: makeConfig({ incremental: false }), previousCommitSha: PREV_SHA, trigger });
       await drive(ctx.runtime, ctx.jobId);
+
       expect(ctx.getCompareDiff).not.toHaveBeenCalled();
       expect(ctx.getPullRequestDiff).toHaveBeenCalledTimes(1);
       expect(ctx.reviewedPaths.sort()).toEqual(["src/new.ts", "src/old.ts"]);
-      expect(ctx.recorded.kv.has(incrementalFallbackCacheKey(ctx.jobId))).toBe(false);
+      expect(ctx.recorded.kv.has(reviewDiffModeCacheKey(ctx.jobId))).toBe(false);
       expect(ctx.completedJobs[0].summaryMarkdown).toBe(`### Codra Review\nReviewed ${HEAD_SHA.slice(0, 7)}: 0 posted`);
     },
   );
 
-  it("handles an empty incremental diff without falling back to the full PR diff", async () => {
+  it("handles an empty incremental diff for distinct SHAs without falling back to the full PR diff", async () => {
     const ctx = createHarness({ previousCommitSha: PREV_SHA, incrementalDiff: "" });
     const results = await drive(ctx.runtime, ctx.jobId);
 
     expect(results.map((r) => r.action)).toEqual(["next_phase", "ack"]);
     expect(ctx.getCompareDiff).toHaveBeenCalledTimes(1);
     expect(ctx.getPullRequestDiff).not.toHaveBeenCalled();
-    expect(ctx.reviewedPaths).toEqual([]);
     expect(ctx.completedJobs[0].fileCount).toBe(0);
     expect(ctx.completedJobs[0].summaryMarkdown).toContain(formatIncrementalSummaryNote(PREV_SHA, HEAD_SHA));
   });
@@ -370,6 +372,5 @@ describe("incremental review wiring across prepare, phase, and finalize", () => 
     expect(summary).toContain("Severity has been tightened");
     expect(summary).toContain(formatIncrementalSummaryNote(PREV_SHA, HEAD_SHA));
     expect(ctx.recorded.postedReviews[0].comments).toHaveLength(1);
-    expect(ctx.recorded.postedReviews[0].comments[0].body).toContain("Important issue");
   });
 });

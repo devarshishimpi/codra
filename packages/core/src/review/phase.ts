@@ -83,6 +83,7 @@ export async function runReviewPhase(
     config,
     pr.head.sha,
     maxFiles,
+    { phase: "review" },
   );
   const totalLineCount = files.reduce((sum, file) => sum + file.lineCount, 0);
   const changelogExcerpt = changelogExcerptFromDiff(files);

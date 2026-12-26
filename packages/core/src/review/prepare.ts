@@ -123,6 +123,7 @@ export async function runPreparePhase(
     config,
     pr.head.sha,
     maxFiles,
+    { phase: "prepare" },
   );
   await env.jobs.completePreparationStep(job.id, files.length);
   await env.jobs.heartbeatJobLease(job.id, leaseOwner, JOB_LEASE_SECONDS);
