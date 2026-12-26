@@ -1,6 +1,8 @@
-import { scrubString } from "../logger";
+import { scrubSecrets } from "./scrub";
 import { SandboxError } from "./types";
 import type { SandboxExecutionRequest, SandboxExecutionResult, SandboxLimits } from "./types";
+
+export { MAX_SCRUB_INPUT_CHARS, scrubSecrets } from "./scrub";
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const MIN_TIMEOUT_MS = 100;
@@ -26,14 +28,20 @@ const textDecoder = new TextDecoder("utf-8", { fatal: false });
 const SAFE_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_METADATA_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-const SENSITIVE_ENV_KEY_PATTERN =
-  /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_SECRET|CREDENTIAL|CREDENTIALS|AUTH|AUTHORIZATION|COOKIE|SESSION|SIGNING_?KEY|ENCRYPTION_?KEY|DATABASE_URL|CONN(ECTION)?_STRING)(_|$)/i;
-const SENSITIVE_ENV_PREFIX_PATTERN =
-  /^(GH_|GITHUB_TOKEN|AWS_SECRET|AWS_SESSION|OPENAI_API|ANTHROPIC_API|GEMINI_API|GOOGLE_API|CLOUDFLARE_API|CF_API|NPM_TOKEN|DOCKER_PASSWORD)/i;
+export const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-const GITHUB_TOKEN_PATTERN = /\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
-const AWS_KEY_PATTERN = /\bAKIA[0-9A-Z]{16}\b/g;
-const PRIVATE_KEY_BLOCK_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const SENSITIVE_ENV_KEY_PATTERN =
+  /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PASS|DB_PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_SECRET|CREDENTIAL|CREDENTIALS|AUTH|AUTHORIZATION|COOKIE|SESSION|SIGNING_?KEY|ENCRYPTION_?KEY|DATABASE_URL|CONN(ECTION)?_STRING)(_|$)/i;
+const SENSITIVE_ENV_PREFIX_PATTERN =
+  /^(GH_|GITHUB_TOKEN|AWS_SECRET|AWS_SESSION|OPENAI_API|ANTHROPIC_API|GEMINI_API|GOOGLE_API|CLOUDFLARE_API|CF_API|NPM_TOKEN|DOCKER_PASSWORD|SLACK_TOKEN)/i;
+
+const DANGEROUS_ENV_KEYS = new Set([
+  "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+  "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "RUBYOPT", "PERL5OPT",
+  "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS", "CDPATH", "PATH", "HOME", "SHELL",
+  "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_EXTERNAL_DIFF",
+  "CURL_HOME", "NPM_CONFIG_SCRIPT_SHELL",
+]);
 
 export interface ResolvedSandboxLimits {
   timeoutMs: number;
@@ -61,6 +69,12 @@ export interface TruncatedOutput {
   byteLength: number;
 }
 
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 export function hasControlChars(value: string, allowWhitespace = false): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -73,22 +87,13 @@ export function hasControlChars(value: string, allowWhitespace = false): boolean
   return false;
 }
 
-export function scrubSecrets(value: string): string {
-  return scrubString(value)
-    .replace(PRIVATE_KEY_BLOCK_PATTERN, "[REDACTED_PRIVATE_KEY]")
-    .replace(GITHUB_TOKEN_PATTERN, "[REDACTED_GITHUB_TOKEN]")
-    .replace(AWS_KEY_PATTERN, "[REDACTED_AWS_KEY]");
-}
-
 export function utf8ByteLength(value: string): number {
   return textEncoder.encode(value).byteLength;
 }
 
 export function truncateUtf8Bytes(value: string, maxBytes: number): TruncatedOutput {
   const bytes = textEncoder.encode(value);
-  if (bytes.byteLength <= maxBytes) {
-    return { value, truncated: false, byteLength: bytes.byteLength };
-  }
+  if (bytes.byteLength <= maxBytes) return { value, truncated: false, byteLength: bytes.byteLength };
 
   let end = Math.max(0, maxBytes);
   while (end > 0 && (bytes[end]! & 0b1100_0000) === 0b1000_0000) end -= 1;
@@ -105,15 +110,23 @@ export function truncateUtf8Bytes(value: string, maxBytes: number): TruncatedOut
     if (leadIndex + expectedLen > end) end = leadIndex;
   }
 
-  return {
-    value: textDecoder.decode(bytes.subarray(0, end)),
-    truncated: true,
-    byteLength: bytes.byteLength,
-  };
+  return { value: textDecoder.decode(bytes.subarray(0, end)), truncated: true, byteLength: bytes.byteLength };
+}
+
+function splitCamelCase(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");
 }
 
 export function isSensitiveEnvKey(key: string): boolean {
-  return SENSITIVE_ENV_KEY_PATTERN.test(key) || SENSITIVE_ENV_PREFIX_PATTERN.test(key);
+  const upper = key.toUpperCase();
+  if (DANGEROUS_ENV_KEYS.has(upper)) return true;
+  if (upper === "PWD") return false;
+  const normalized = splitCamelCase(key);
+  return (
+    SENSITIVE_ENV_KEY_PATTERN.test(normalized) ||
+    SENSITIVE_ENV_PREFIX_PATTERN.test(normalized) ||
+    /(^|_)PWD($|_)/i.test(normalized)
+  );
 }
 
 function invalid(message: string): never {
@@ -142,10 +155,7 @@ function assertSafeString(
   return value;
 }
 
-export function resolveLimits(
-  limits?: SandboxLimits,
-  defaultTimeoutMs = DEFAULT_TIMEOUT_MS,
-): ResolvedSandboxLimits {
+export function resolveLimits(limits?: SandboxLimits, defaultTimeoutMs = DEFAULT_TIMEOUT_MS): ResolvedSandboxLimits {
   const resolved: ResolvedSandboxLimits = {
     timeoutMs:
       limits?.timeoutMs === undefined
@@ -179,9 +189,7 @@ function validateArgs(args?: readonly string[]): string[] {
   return args.map((arg, i) => {
     const validated = assertSafeString(`args[${i}]`, arg, MAX_ARG_LENGTH);
     totalLength += validated.length;
-    if (totalLength > MAX_TOTAL_ARGS_LENGTH) {
-      invalid(`total args length exceeds maximum of ${MAX_TOTAL_ARGS_LENGTH}`);
-    }
+    if (totalLength > MAX_TOTAL_ARGS_LENGTH) invalid(`total args length exceeds maximum of ${MAX_TOTAL_ARGS_LENGTH}`);
     return validated;
   });
 }
@@ -191,22 +199,22 @@ function validateEnv(
   allowSensitiveEnv: boolean,
   allowedEnvKeys?: readonly string[],
 ): Record<string, string> {
-  if (env === undefined) return {};
-  if (typeof env !== "object" || env === null || Array.isArray(env)) invalid("env must be a plain object");
+  const validated: Record<string, string> = Object.create(null);
+  if (env === undefined) return validated;
+  if (!isPlainObject(env)) invalid("env must be a plain object");
 
   const entries = Object.entries(env);
   if (entries.length > MAX_ENV_COUNT) invalid(`env exceeds maximum count of ${MAX_ENV_COUNT}`);
 
   const allowlist = allowedEnvKeys ? new Set(allowedEnvKeys) : undefined;
-  const validated: Record<string, string> = {};
-
   for (const [key, value] of entries) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) invalid(`env key "${key}" is disallowed`);
     if (key.length === 0 || key.length > MAX_ENV_KEY_LENGTH || !SAFE_ENV_KEY_PATTERN.test(key)) {
       invalid(`env key "${scrubSecrets(key)}" is invalid`);
     }
     if (allowlist && !allowlist.has(key)) invalid(`env key "${key}" is not in allowedEnvKeys`);
     if (!allowSensitiveEnv && isSensitiveEnvKey(key)) {
-      invalid(`env key "${key}" appears sensitive and is blocked by default`);
+      invalid(`env key "${key}" appears sensitive or unsafe and is blocked by default`);
     }
     validated[key] = assertSafeString(`env value for "${key}"`, value, MAX_ENV_VALUE_LENGTH);
   }
@@ -216,12 +224,7 @@ function validateEnv(
 function validateCwd(cwd?: string): string | undefined {
   if (cwd === undefined) return undefined;
   const safe = assertSafeString("cwd", cwd, MAX_CWD_LENGTH, { nonEmpty: true });
-  if (
-    safe.startsWith("/") ||
-    safe.startsWith("\\") ||
-    /^[A-Za-z]:/.test(safe) ||
-    safe.split(/[/\\]/).includes("..")
-  ) {
+  if (safe.startsWith("/") || safe.startsWith("\\") || /^[A-Za-z]:/.test(safe) || safe.split(/[/\\]/).includes("..")) {
     invalid("cwd must be a relative path without traversal segments");
   }
   return safe;
@@ -236,15 +239,14 @@ function validateStdin(stdin?: string): string | undefined {
 }
 
 function validateMetadata(metadata?: Record<string, string>): Record<string, string> {
-  if (metadata === undefined) return {};
-  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
-    invalid("metadata must be a plain object");
-  }
+  const validated: Record<string, string> = Object.create(null);
+  if (metadata === undefined) return validated;
+  if (!isPlainObject(metadata)) invalid("metadata must be a plain object");
   const entries = Object.entries(metadata);
   if (entries.length > MAX_METADATA_KEYS) invalid(`metadata exceeds maximum count of ${MAX_METADATA_KEYS}`);
 
-  const validated: Record<string, string> = {};
   for (const [key, value] of entries) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) invalid(`metadata key "${key}" is disallowed`);
     if (key.length === 0 || key.length > MAX_METADATA_KEY_LENGTH || !SAFE_METADATA_KEY_PATTERN.test(key)) {
       invalid(`metadata key "${scrubSecrets(key)}" is invalid`);
     }
@@ -273,12 +275,21 @@ export function validateExecutionRequest(
   };
 }
 
+function scrubAndTruncate(raw: string, maxBytes: number): TruncatedOutput {
+  // Pre-cap before multi-pass regex scrubbing and full UTF-8 encoding to bound DoS work.
+  const preCap = Math.max(maxBytes * 2, maxBytes + 4_096);
+  const preTruncated = raw.length > preCap;
+  const scrubbed = scrubSecrets(preTruncated ? raw.slice(0, preCap) : raw, preCap);
+  const result = truncateUtf8Bytes(scrubbed, maxBytes);
+  return preTruncated ? { ...result, truncated: true } : result;
+}
+
 export function boundExecutionResult(
   result: SandboxExecutionResult,
   limits: { maxStdoutBytes: number; maxStderrBytes: number },
 ): SandboxExecutionResult {
-  const stdout = truncateUtf8Bytes(scrubSecrets(result.stdout), limits.maxStdoutBytes);
-  const stderr = truncateUtf8Bytes(scrubSecrets(result.stderr), limits.maxStderrBytes);
+  const stdout = scrubAndTruncate(result.stdout, limits.maxStdoutBytes);
+  const stderr = scrubAndTruncate(result.stderr, limits.maxStderrBytes);
 
   return {
     ...result,

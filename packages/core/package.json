@@ -29,6 +29,7 @@
     "./fingerprint": "./src/fingerprint.ts",
     "./timeout": "./src/timeout.ts",
     "./token-tracker": "./src/token-tracker.ts",
+    "./sandbox": "./src/sandbox/index.ts",
     "./prompts/file-review": "./src/prompts/file-review.ts",
     "./prompts/languages": "./src/prompts/languages.ts",
     "./prompts/summary": "./src/prompts/summary.ts",
@@ -96,6 +97,10 @@
       "./token-tracker": {
         "types": "./dist/token-tracker.d.ts",
         "import": "./dist/token-tracker.js"
+      },
+      "./sandbox": {
+        "types": "./dist/sandbox/index.d.ts",
+        "import": "./dist/sandbox/index.js"
       },
       "./prompts/file-review": {
         "types": "./dist/prompts/file-review.d.ts",

@@ -1,17 +1,10 @@
 import { SandboxError } from "./types";
 import type {
-  SandboxCapability,
-  SandboxExecutionRequest,
-  SandboxExecutionResult,
-  SandboxExecutionStatus,
-  SandboxProvider,
+  SandboxCapability, SandboxExecutionRequest, SandboxExecutionResult, SandboxExecutionStatus, SandboxProvider,
 } from "./types";
 import {
-  boundExecutionResult,
-  hasControlChars,
-  scrubSecrets,
-  utf8ByteLength,
-  validateExecutionRequest,
+  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, boundExecutionResult,
+  hasControlChars, scrubSecrets, utf8ByteLength, validateExecutionRequest,
 } from "./validation";
 
 export const GITHUB_ACTIONS_PROVIDER_ID = "github-actions";
@@ -47,7 +40,9 @@ export interface GitHubActionsClient {
   }): Promise<{ runId: number; htmlUrl?: string } | null>;
   getWorkflowRun(params: { owner: string; repo: string; runId: number }): Promise<GitHubActionsRunStatus>;
   cancelWorkflowRun?(params: { owner: string; repo: string; runId: number }): Promise<void>;
-  getRunLogs?(params: { owner: string; repo: string; runId: number }): Promise<GitHubActionsRunLogs | string | null>;
+  getRunLogs?(params: {
+    owner: string; repo: string; runId: number; maxBytes?: number;
+  }): Promise<GitHubActionsRunLogs | string | null>;
 }
 
 export interface GitHubActionsSandboxConfig {
@@ -95,8 +90,9 @@ export function validateGitRef(ref: string): string {
   if (
     typeof ref !== "string" || ref.length === 0 || ref.length > 256 ||
     hasControlChars(ref) || INVALID_REF_CHARS_PATTERN.test(ref) ||
-    ref.startsWith("/") || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock") ||
-    ref.includes("..") || ref.includes("//") || ref.includes("@{")
+    ref === "@" || ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/") ||
+    ref.endsWith(".") || ref.endsWith(".lock") || ref.includes("..") ||
+    ref.includes("//") || ref.includes("@{") || ref.includes("/.") || ref.includes(".lock/")
   ) {
     throw new SandboxError("INVALID_REQUEST", `ref "${scrubSecrets(String(ref))}" is not a valid git ref`, {
       providerId: GITHUB_ACTIONS_PROVIDER_ID,
@@ -114,18 +110,50 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+type RaceOutcome<T> = { kind: "value"; value: T } | { kind: "timed_out" } | { kind: "cancelled" };
+
+async function raceWithDeadline<T>(
+  operation: Promise<T>,
+  remainingMs: number,
+  signal?: AbortSignal,
+): Promise<RaceOutcome<T>> {
+  if (signal?.aborted) return { kind: "cancelled" };
+  if (remainingMs <= 0) return { kind: "timed_out" };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+
+  const guard = new Promise<RaceOutcome<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timed_out" }), remainingMs);
+    if (signal) {
+      onAbort = () => resolve({ kind: "cancelled" });
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+
+  try {
+    return await Promise.race([
+      operation.then((value): RaceOutcome<T> => ({ kind: "value", value })),
+      guard,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function mapRunConclusion(
   conclusion: GitHubActionsRunStatus["conclusion"],
 ): { status: SandboxExecutionStatus; exitCode: number | null; error?: string } {
   switch (conclusion) {
     case "success":
-    case "neutral":
-    case "skipped":
       return { status: "succeeded", exitCode: 0 };
     case "cancelled":
       return { status: "cancelled", exitCode: null, error: "Workflow run was cancelled" };
     case "timed_out":
       return { status: "timed_out", exitCode: null, error: "Workflow run timed out on GitHub Actions" };
+    case "skipped":
+    case "neutral":
     default:
       return { status: "failed", exitCode: 1, error: `Workflow run finished with conclusion: ${conclusion ?? "unknown"}` };
   }
@@ -148,7 +176,7 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
   private readonly pollIntervalMs: number;
   private readonly maxInputsBytes: number;
   private readonly maxPollAttempts?: number;
-  private readonly defaultTimeoutMs?: number;
+  private readonly defaultTimeoutMs: number;
   private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(config: GitHubActionsSandboxConfig) {
@@ -167,8 +195,19 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     if (!Number.isInteger(this.maxInputsBytes) || this.maxInputsBytes < 1) {
       throw new SandboxError("INVALID_REQUEST", "maxInputsBytes must be a positive integer", { providerId: this.id });
     }
+    if (config.maxPollAttempts !== undefined && (!Number.isInteger(config.maxPollAttempts) || config.maxPollAttempts < 1)) {
+      throw new SandboxError("INVALID_REQUEST", "maxPollAttempts must be a positive integer", { providerId: this.id });
+    }
     this.maxPollAttempts = config.maxPollAttempts;
-    this.defaultTimeoutMs = config.defaultTimeoutMs;
+    const timeout = config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (!Number.isInteger(timeout) || timeout < MIN_TIMEOUT_MS || timeout > MAX_TIMEOUT_MS) {
+      throw new SandboxError(
+        "INVALID_REQUEST",
+        `defaultTimeoutMs must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`,
+        { providerId: this.id },
+      );
+    }
+    this.defaultTimeoutMs = timeout;
     this.sleepFn = config.sleep ?? defaultSleep;
   }
 
@@ -186,30 +225,18 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
   ): SandboxExecutionResult {
     return boundExecutionResult(
       {
-        providerId: this.id,
-        executionId,
-        status,
-        exitCode,
-        stdout: extra.stdout ?? "",
-        stderr: extra.stderr ?? "",
-        stdoutTruncated: false,
-        stderrTruncated: false,
-        durationMs: Math.max(0, durationMs),
-        externalUrl: extra.externalUrl,
-        error: extra.error,
+        providerId: this.id, executionId, status, exitCode,
+        stdout: extra.stdout ?? "", stderr: extra.stderr ?? "",
+        stdoutTruncated: false, stderrTruncated: false,
+        durationMs: Math.max(0, durationMs), externalUrl: extra.externalUrl, error: extra.error,
       },
       limits,
     );
   }
 
   private buildInputs(
-    command: string,
-    args: string[],
-    env: Record<string, string>,
-    cwd: string | undefined,
-    stdin: string | undefined,
-    timeoutMs: number,
-    correlationId: string | undefined,
+    command: string, args: string[], env: Record<string, string>, cwd: string | undefined,
+    stdin: string | undefined, timeoutMs: number, correlationId: string | undefined,
   ): Record<string, string> {
     const inputs: Record<string, string> = { command, timeout_ms: String(timeoutMs) };
     if (correlationId) inputs.correlation_id = correlationId;
@@ -229,24 +256,29 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     return inputs;
   }
 
-  private async cancelQuietly(client: GitHubActionsClient, owner: string, repo: string, runId: number): Promise<void> {
+  private async cancelQuietly(client: GitHubActionsClient, runId: number): Promise<void> {
     if (!client.cancelWorkflowRun) return;
-    try { await client.cancelWorkflowRun({ owner, repo, runId }); } catch { /* best-effort */ }
+    try { await client.cancelWorkflowRun({ owner: this.owner, repo: this.repo, runId }); } catch { /* best-effort */ }
   }
 
   private async fetchLogsQuietly(
-    client: GitHubActionsClient,
-    owner: string,
-    repo: string,
-    runId: number,
+    client: GitHubActionsClient, runId: number, maxBytes: number, remainingMs: number, signal?: AbortSignal,
   ): Promise<GitHubActionsRunLogs> {
     if (!client.getRunLogs) return {};
     try {
-      const logs = await client.getRunLogs({ owner, repo, runId });
+      const outcome = await raceWithDeadline(
+        client.getRunLogs({ owner: this.owner, repo: this.repo, runId, maxBytes }),
+        Math.max(1, remainingMs),
+        signal,
+      );
+      if (outcome.kind !== "value") {
+        return { stderr: `[sandbox] warning: log fetch ${outcome.kind === "timed_out" ? "timed out" : "was cancelled"}` };
+      }
+      const logs = outcome.value;
       if (!logs) return {};
       return typeof logs === "string" ? { stdout: logs } : logs;
-    } catch {
-      return {};
+    } catch (err) {
+      return { stderr: `[sandbox] warning: failed to fetch workflow run logs (${errorMessage(err)})` };
     }
   }
 
@@ -258,11 +290,6 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     }
     const client = this.client;
     const validated = validateExecutionRequest(request, { defaultTimeoutMs: this.defaultTimeoutMs });
-
-    const owner = this.owner;
-    const repo = this.repo;
-    const workflowId = this.workflowFile;
-    const ref = this.ref;
     const inputs = this.buildInputs(
       validated.command, validated.args, validated.env, validated.cwd,
       validated.stdin, validated.limits.timeoutMs, validated.id,
@@ -270,7 +297,6 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
 
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
-
     if (validated.signal?.aborted) {
       return this.terminalResult(validated.id, "cancelled", null, 0, validated.limits, {
         error: "Execution cancelled before dispatch",
@@ -280,19 +306,16 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     let runId: number | undefined;
     let externalUrl: string | undefined;
     try {
-      const dispatchResult = await client.dispatchWorkflow({ owner, repo, workflowId, ref, inputs });
-      if (dispatchResult) {
-        runId = dispatchResult.runId;
-        externalUrl = dispatchResult.htmlUrl;
-      }
+      const dispatchResult = await client.dispatchWorkflow({
+        owner: this.owner, repo: this.repo, workflowId: this.workflowFile, ref: this.ref, inputs,
+      });
+      if (dispatchResult) { runId = dispatchResult.runId; externalUrl = dispatchResult.htmlUrl; }
       if (runId === undefined && client.findWorkflowRun) {
         const located = await client.findWorkflowRun({
-          owner, repo, workflowId, ref, dispatchedAt, correlationId: validated.id,
+          owner: this.owner, repo: this.repo, workflowId: this.workflowFile,
+          ref: this.ref, dispatchedAt, correlationId: validated.id,
         });
-        if (located) {
-          runId = located.runId;
-          externalUrl = located.htmlUrl ?? externalUrl;
-        }
+        if (located) { runId = located.runId; externalUrl = located.htmlUrl ?? externalUrl; }
       }
     } catch (err) {
       if (err instanceof SandboxError) throw err;
@@ -302,53 +325,68 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     }
 
     if (runId === undefined) {
-      throw new SandboxError(
-        "DISPATCH_FAILED",
-        "GitHub Actions workflow was dispatched but no runId could be resolved",
-        { providerId: this.id },
-      );
+      throw new SandboxError("DISPATCH_FAILED", "GitHub Actions workflow was dispatched but no runId could be resolved", {
+        providerId: this.id,
+      });
     }
 
     const deadline = startedAt + validated.limits.timeoutMs;
     let attempts = 0;
 
     while (true) {
+      const remainingMs = deadline - Date.now();
       if (validated.signal?.aborted) {
-        await this.cancelQuietly(client, owner, repo, runId);
+        await this.cancelQuietly(client, runId);
         return this.terminalResult(String(runId), "cancelled", null, Date.now() - startedAt, validated.limits, {
           externalUrl, error: "Execution cancelled while waiting for workflow run",
         });
       }
-      if (Date.now() >= deadline) {
-        await this.cancelQuietly(client, owner, repo, runId);
+      if (remainingMs <= 0) {
+        await this.cancelQuietly(client, runId);
         return this.terminalResult(String(runId), "timed_out", null, Date.now() - startedAt, validated.limits, {
           externalUrl, error: `Workflow run timed out after ${validated.limits.timeoutMs}ms`,
         });
       }
 
       attempts += 1;
-      let run: GitHubActionsRunStatus;
+      let pollOutcome: RaceOutcome<GitHubActionsRunStatus>;
       try {
-        run = await client.getWorkflowRun({ owner, repo, runId });
+        pollOutcome = await raceWithDeadline(
+          client.getWorkflowRun({ owner: this.owner, repo: this.repo, runId }),
+          remainingMs,
+          validated.signal,
+        );
       } catch (err) {
+        await this.cancelQuietly(client, runId);
         throw new SandboxError(
           "EXECUTION_FAILED",
           `Failed to poll GitHub Actions workflow run ${runId}: ${errorMessage(err)}`,
-          { providerId: this.id },
+          { providerId: this.id, retryable: true },
         );
       }
 
+      if (pollOutcome.kind !== "value") {
+        await this.cancelQuietly(client, runId);
+        const isTimeout = pollOutcome.kind === "timed_out";
+        return this.terminalResult(
+          String(runId), isTimeout ? "timed_out" : "cancelled", null, Date.now() - startedAt, validated.limits,
+          { externalUrl, error: isTimeout ? `Workflow run timed out after ${validated.limits.timeoutMs}ms` : "Execution cancelled while polling workflow run" },
+        );
+      }
+
+      const run = pollOutcome.value;
       externalUrl = run.htmlUrl ?? externalUrl;
       if (run.status === "completed") {
         const mapped = mapRunConclusion(run.conclusion);
-        const logs = await this.fetchLogsQuietly(client, owner, repo, runId);
+        const maxLogBytes = Math.max(validated.limits.maxStdoutBytes, validated.limits.maxStderrBytes);
+        const logs = await this.fetchLogsQuietly(client, runId, maxLogBytes, deadline - Date.now(), validated.signal);
         return this.terminalResult(String(runId), mapped.status, mapped.exitCode, Date.now() - startedAt, validated.limits, {
           stdout: logs.stdout, stderr: logs.stderr, externalUrl, error: mapped.error,
         });
       }
 
       if (this.maxPollAttempts !== undefined && attempts >= this.maxPollAttempts) {
-        await this.cancelQuietly(client, owner, repo, runId);
+        await this.cancelQuietly(client, runId);
         return this.terminalResult(String(runId), "timed_out", null, Date.now() - startedAt, validated.limits, {
           externalUrl, error: `Workflow run exceeded maxPollAttempts (${this.maxPollAttempts})`,
         });

@@ -1,4 +1,4 @@
-import { scrubString } from "../logger";
+import { scrubSecrets } from "./scrub";
 
 export type SandboxCapability =
   | "shell"
@@ -31,23 +31,28 @@ export interface SandboxErrorOptions {
   cause?: unknown;
 }
 
+function sanitizeCause(cause: unknown): { name: string; message: string } | string | undefined {
+  if (cause === undefined || cause === null) return undefined;
+  if (typeof cause === "string") return scrubSecrets(cause);
+  if (cause instanceof Error) {
+    return { name: scrubSecrets(cause.name), message: scrubSecrets(cause.message) };
+  }
+  return undefined;
+}
+
 export class SandboxError extends Error {
   readonly code: SandboxErrorCode;
   readonly providerId?: string;
   readonly retryable: boolean;
-  readonly cause?: unknown;
+  readonly cause?: { name: string; message: string } | string;
 
-  constructor(
-    code: SandboxErrorCode,
-    message: string,
-    options: SandboxErrorOptions = {},
-  ) {
-    super(scrubString(message));
+  constructor(code: SandboxErrorCode, message: string, options: SandboxErrorOptions = {}) {
+    super(scrubSecrets(message));
     this.name = "SandboxError";
     this.code = code;
     this.providerId = options.providerId;
     this.retryable = options.retryable ?? false;
-    this.cause = options.cause;
+    this.cause = sanitizeCause(options.cause);
   }
 }
 
@@ -60,7 +65,11 @@ export interface SandboxLimits {
 }
 
 export interface SandboxWasmInput {
-  module: Uint8Array;
+  /**
+   * Raw WASM bytes (Node.js/Docker) or a precompiled `WebAssembly.Module` (required on
+   * Cloudflare Workers where dynamic code generation is disallowed).
+   */
+  module: Uint8Array | WebAssembly.Module;
   args?: readonly number[];
   imports?: WebAssembly.Imports;
 }
@@ -74,7 +83,7 @@ export interface SandboxExecutionRequest {
   args?: readonly string[];
   env?: Record<string, string>;
   /**
-   * Secret-looking environment variable names are rejected unless explicitly opted in.
+   * Secret-looking and execution-hijack environment variable names are rejected unless opted in.
    */
   allowSensitiveEnv?: boolean;
   /**
@@ -89,11 +98,7 @@ export interface SandboxExecutionRequest {
   wasm?: SandboxWasmInput;
 }
 
-export type SandboxExecutionStatus =
-  | "succeeded"
-  | "failed"
-  | "timed_out"
-  | "cancelled";
+export type SandboxExecutionStatus = "succeeded" | "failed" | "timed_out" | "cancelled";
 
 export interface SandboxExecutionResult {
   providerId: string;

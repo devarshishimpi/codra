@@ -3,6 +3,7 @@ import {
   GitHubActionsSandboxProvider,
 } from "./github-actions";
 import type { GitHubActionsSandboxConfig } from "./github-actions";
+import { scrubSecrets } from "./scrub";
 import { SandboxError } from "./types";
 import type {
   SandboxCapability,
@@ -38,10 +39,17 @@ export class SandboxRegistry {
     provider: SandboxProvider,
     options: RegisterProviderOptions = {},
   ): this {
-    if (!provider || typeof provider.id !== "string" || provider.id.trim().length === 0) {
+    if (
+      !provider ||
+      typeof provider.id !== "string" ||
+      provider.id.trim().length === 0 ||
+      !Array.isArray(provider.capabilities) ||
+      typeof provider.isAvailable !== "function" ||
+      typeof provider.execute !== "function"
+    ) {
       throw new SandboxError(
         "INVALID_REQUEST",
-        "Sandbox provider must define a non-empty string id",
+        "Sandbox provider must define a non-empty id, capabilities array, isAvailable(), and execute()",
       );
     }
 
@@ -139,7 +147,17 @@ export class SandboxRegistry {
       );
     }
 
-    const available = await provider.isAvailable();
+    let available: boolean;
+    try {
+      available = await provider.isAvailable();
+    } catch (err) {
+      if (err instanceof SandboxError) throw err;
+      throw new SandboxError(
+        "INTERNAL_ERROR",
+        `Sandbox provider "${provider.id}" availability check failed: ${scrubSecrets(err instanceof Error ? err.message : String(err))}`,
+        { providerId: provider.id },
+      );
+    }
     if (!available) {
       throw new SandboxError(
         "UNSUPPORTED_CAPABILITY",
@@ -148,7 +166,16 @@ export class SandboxRegistry {
       );
     }
 
-    return provider.execute(request);
+    try {
+      return await provider.execute(request);
+    } catch (err) {
+      if (err instanceof SandboxError) throw err;
+      throw new SandboxError(
+        "EXECUTION_FAILED",
+        `Sandbox provider "${provider.id}" failed: ${scrubSecrets(err instanceof Error ? err.message : String(err))}`,
+        { providerId: provider.id },
+      );
+    }
   }
 }
 
