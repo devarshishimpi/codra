@@ -93,4 +93,74 @@ describe("extractReviewRequest mention hardening", () => {
       })?.trigger,
     ).toBe("mention");
   });
+
+  it("extracts focused review category and rejects incomplete or invalid review commands", () => {
+    const focused = extractReviewRequest({
+      eventName: "comment",
+      payload: {
+        ...baseCommentPayload,
+        comment: {
+          body: "@codra-app review focus SECURITY",
+          author: "human-dev",
+          isBot: false,
+        },
+      },
+      botUsername: "codra-app",
+      config: defaultRepoConfig,
+    });
+    expect(focused?.trigger).toBe("mention");
+    expect(focused?.focus).toEqual(["security"]);
+
+    const fullReview = extractReviewRequest({
+      eventName: "comment",
+      payload: {
+        ...baseCommentPayload,
+        comment: { body: "@codra-app review", author: "human-dev", isBot: false },
+      },
+      botUsername: "codra-app",
+      config: defaultRepoConfig,
+    });
+    expect(fullReview?.trigger).toBe("mention");
+    expect(fullReview?.focus).toBeUndefined();
+
+    const customConfig = {
+      ...defaultRepoConfig,
+      review: { ...defaultRepoConfig.review, mention_trigger: "!review-bot" },
+    };
+    const customFocused = extractReviewRequest({
+      eventName: "comment",
+      payload: {
+        ...baseCommentPayload,
+        comment: {
+          body: "!review-bot review focus performance",
+          author: "human-dev",
+          isBot: false,
+        },
+      },
+      botUsername: "codra-app",
+      config: customConfig,
+    });
+    expect(customFocused?.focus).toEqual(["performance"]);
+
+    for (const body of [
+      "@codra-app review focus",
+      "@codra-app review focus style",
+      "@codra-app review unknown",
+      "```\n@codra-app review focus security\n```",
+      "> @codra-app review focus security",
+    ]) {
+      expect(
+        extractReviewRequest({
+          eventName: "comment",
+          payload: {
+            ...baseCommentPayload,
+            comment: { body, author: "human-dev", isBot: false },
+          },
+          botUsername: "codra-app",
+          config: defaultRepoConfig,
+        }),
+        `body=${JSON.stringify(body)}`,
+      ).toBeNull();
+    }
+  });
 });

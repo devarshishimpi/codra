@@ -1,10 +1,12 @@
 import type { ReviewJobMessage } from "@codraoss/schema";
 import type {
   ChangeRequestWebhookPayload,
+  CommentWebhookPayload,
   WebhookPayload,
 } from "@codraoss/schema/webhook";
 import { logger } from "../logger";
 import type { ReviewRuntime } from "../ports";
+import { parseCommentReviewCommand } from "./commands";
 import {
   type PersistedReviewJob,
   hasCompletedStep,
@@ -177,6 +179,35 @@ export async function resolveQueuedJob(
           [labels.p1, labels.p2, labels.p3],
         );
       }
+    } else if (eventName === "comment") {
+      const commentPayload = payload as CommentWebhookPayload;
+      const command = parseCommentReviewCommand({
+        payload: commentPayload,
+        botUsername: env.botUsername,
+        config: repoConfig.parsedJson,
+      });
+      if (command.kind === "invalid") {
+        const gh = env.githubClients.forInstallation(installationId);
+        if (typeof gh.createIssueComment === "function") {
+          try {
+            await gh.createIssueComment(
+              commentPayload.repository.owner,
+              commentPayload.repository.name,
+              commentPayload.issue.number,
+              command.message,
+            );
+          } catch (error) {
+            logger.warn(
+              `Failed to post invalid review command reply for ${commentPayload.repository.owner}/${commentPayload.repository.name} PR #${commentPayload.issue.number}`,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+        } else {
+          logger.warn(
+            `Git provider does not support createIssueComment; skipping invalid review command reply for ${commentPayload.repository.owner}/${commentPayload.repository.name} PR #${commentPayload.issue.number}`,
+          );
+        }
+      }
     }
     return null;
   }
@@ -241,6 +272,16 @@ export async function resolveQueuedJob(
     return null;
   }
 
+  const configSnapshot = resolved.focus?.length
+    ? {
+        ...repoConfig.parsedJson,
+        review: {
+          ...repoConfig.parsedJson.review,
+          focus: [...resolved.focus],
+        },
+      }
+    : repoConfig.parsedJson;
+
   const job = await env.jobs.insertJob({
     installationId: resolved.installationId,
     owner: resolved.owner,
@@ -253,7 +294,7 @@ export async function resolveQueuedJob(
     trigger: resolved.trigger,
     headRef: resolved.headRef,
     baseRef: resolved.baseRef,
-    configSnapshot: repoConfig.parsedJson,
+    configSnapshot,
   });
 
   await env.jobs.supersedeOlderJobs({

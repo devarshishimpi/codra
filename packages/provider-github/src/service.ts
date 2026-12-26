@@ -126,6 +126,15 @@ export class GitHubService {
     return this.client.addIssueReaction(owner, repo, prNumber, content);
   }
 
+  async createIssueComment(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string,
+  ) {
+    return this.client.createIssueComment(owner, repo, prNumber, body);
+  }
+
   async removeIssueLabelsIfPresent(
     owner: string,
     repo: string,

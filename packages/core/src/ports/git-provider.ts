@@ -99,6 +99,13 @@ export interface ReviewGitProvider {
     prNumber: number,
     content: "+1",
   ): Promise<unknown>;
+  /** Optional: posts a top-level comment on a pull request / issue thread. */
+  createIssueComment?(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string,
+  ): Promise<unknown>;
   removeIssueLabelsIfPresent(
     owner: string,
     repo: string,

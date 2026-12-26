@@ -56,3 +56,12 @@ export {
   type AgentsMdSuggestionKind,
 } from "./suggestions";
 
+export {
+  parseCommentReviewCommand,
+  parseReviewCommandText,
+  stripQuotedAndCode,
+  type ReviewCategory,
+  type ReviewCommandInvalidReason,
+  type ReviewCommandResult,
+} from "./review/commands";
+

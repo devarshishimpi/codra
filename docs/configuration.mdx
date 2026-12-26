@@ -104,6 +104,36 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
 
 For a practical walkthrough of repository-specific review rules, see [AI code review tools for repo conventions](/blog/ai-code-review-custom-rules-repo-conventions). Dashboard `review.custom_rules` are stored in PostgreSQL; for in-repo instructions, Codra supports discovering `AGENTS.md` and `CODRA.md` files (other files such as `CONTRIBUTING.md` are not read).
 
+### PR Comment Review Commands
+
+When a pull request comment contains your repository's configured `review.mention_trigger` (default `@codra-app`), Codra parses the command on the same line after the mention. Fenced code blocks, inline code, and blockquotes (`>`) are ignored.
+
+When `review.mention_trigger` is the default (`@codra-app`), Codra also recognizes `@codra review` and `@<BOT_USERNAME> review`. When you configure a custom `review.mention_trigger`, only that custom trigger is matched.
+
+| Comment form | Behavior |
+| --- | --- |
+| `<trigger>` (bare mention) | Starts a full review using the repository's configured `review.focus`. |
+| `<trigger> review` | Starts a full review. |
+| `<trigger> review please ...` | Preserves conversational requests and starts a full review. |
+| `<trigger> review focus <category>` | Starts a focused review with `review.focus` set to `[<category>]` (case-insensitive). |
+| `<trigger> review focus` (missing category) | Does not start a review; posts a concise reply with valid syntax and supported categories. |
+| `<trigger> review focus <unsupported>` | Does not start a review; posts a concise reply listing supported categories. |
+| `<trigger> review <unknown>` | Does not start a review; posts a concise reply with valid syntax and supported categories. |
+
+Supported `<category>` values match Codra's existing `review.focus` categories: `security`, `bugs`, `performance`, `correctness`, and `quality`.
+
+Normal conversational mentions that do not start with the `review` subcommand (for example `@codra-app can you take a look?`) continue to start a full review for backward compatibility.
+
+#### Examples
+
+```text
+@codra-app
+@codra-app review
+@codra-app review focus security
+@codra review focus performance
+!please-review review focus bugs
+```
+
 ### Repository Guidance Files (`AGENTS.md` and `CODRA.md`)
 
 Codra includes a folder-scoped repository guidance loader (`loadRepoGuidance`) for `AGENTS.md` and `CODRA.md` files in the repository tree (prompt integration is wired separately).
