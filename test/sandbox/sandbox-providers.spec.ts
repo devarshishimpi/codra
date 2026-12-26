@@ -200,6 +200,21 @@ describe("GitHubActionsSandboxProvider", () => {
     });
   });
 
+  it("ignores untrusted metadata overrides for target repo, workflow, and ref", async () => {
+    const client = mockGhClient();
+    const provider = new GitHubActionsSandboxProvider({
+      client, owner: "acme", repo: "demo", workflowFile: "codra-sandbox.yml", ref: "main",
+      pollIntervalMs: 0, sleep: vi.fn().mockResolvedValue(undefined),
+    });
+    await provider.execute({
+      command: "npm",
+      metadata: { owner: "evil", repo: "pwn", workflowFile: "steal.yml", ref: "attacker" },
+    });
+    expect(client.dispatchWorkflow).toHaveBeenCalledWith(expect.objectContaining({
+      owner: "acme", repo: "demo", workflowId: "codra-sandbox.yml", ref: "main",
+    }));
+  });
+
   it("locates dispatched run via findWorkflowRun and maps failures", async () => {
     const client = mockGhClient({
       dispatchWorkflow: vi.fn().mockResolvedValue(undefined),
@@ -272,6 +287,12 @@ describe("WasmSandboxProvider", () => {
     await expect(defaultProvider.execute({
       command: "callHost",
       wasm: { module: moduleBytes, args: [5], imports: { env: { hostFn: (x: number) => x * 2 } } },
+    })).rejects.toMatchObject({ code: "IMPORT_REJECTED" });
+
+    // Prototype-chain namespaces such as Object.prototype.constructor must never resolve as allowed imports.
+    await expect(defaultProvider.execute({
+      command: "callHost",
+      wasm: { module: buildImportWasm("constructor", "keys"), args: [5] },
     })).rejects.toMatchObject({ code: "IMPORT_REJECTED" });
 
     const allowlisted = new WasmSandboxProvider({ allowedImports: { env: { hostFn: (x: number) => x * 3 } } });

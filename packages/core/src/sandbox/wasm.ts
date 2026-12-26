@@ -165,9 +165,14 @@ export class WasmSandboxProvider implements SandboxProvider {
   ): WebAssembly.Imports {
     const resolved: WebAssembly.Imports = {};
 
+    const getAllowedNamespace = (namespace: string) =>
+      Object.prototype.hasOwnProperty.call(this.allowedImports, namespace)
+        ? this.allowedImports[namespace]
+        : undefined;
+
     if (requestedImports) {
       for (const [namespace, entries] of Object.entries(requestedImports)) {
-        const allowedNs = this.allowedImports[namespace];
+        const allowedNs = getAllowedNamespace(namespace);
         if (!allowedNs) {
           throw new SandboxError("IMPORT_REJECTED", `WASM import namespace "${namespace}" is not allowed`, {
             providerId: this.id,
@@ -184,7 +189,7 @@ export class WasmSandboxProvider implements SandboxProvider {
     }
 
     for (const descriptor of WebAssembly.Module.imports(compiled)) {
-      const allowedNs = this.allowedImports[descriptor.module];
+      const allowedNs = getAllowedNamespace(descriptor.module);
       if (!allowedNs || !Object.prototype.hasOwnProperty.call(allowedNs, descriptor.name)) {
         throw new SandboxError(
           "IMPORT_REJECTED",
@@ -325,6 +330,7 @@ export class WasmSandboxProvider implements SandboxProvider {
             providerId: this.id,
           });
         }
+        if (settled) return;
 
         this.verifyExportedMemory(instance, maxMemoryBytes);
         const target = instance.exports[validated.command];

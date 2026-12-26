@@ -259,11 +259,10 @@ export class GitHubActionsSandboxProvider implements SandboxProvider {
     const client = this.client;
     const validated = validateExecutionRequest(request, { defaultTimeoutMs: this.defaultTimeoutMs });
 
-    const owner = validated.metadata.owner ? validateRepoPart("metadata.owner", validated.metadata.owner) : this.owner;
-    const repo = validated.metadata.repo ? validateRepoPart("metadata.repo", validated.metadata.repo) : this.repo;
-    const workflowId = validated.metadata.workflowFile
-      ? validateWorkflowFileName(validated.metadata.workflowFile) : this.workflowFile;
-    const ref = validated.metadata.ref ? validateGitRef(validated.metadata.ref) : this.ref;
+    const owner = this.owner;
+    const repo = this.repo;
+    const workflowId = this.workflowFile;
+    const ref = this.ref;
     const inputs = this.buildInputs(
       validated.command, validated.args, validated.env, validated.cwd,
       validated.stdin, validated.limits.timeoutMs, validated.id,
