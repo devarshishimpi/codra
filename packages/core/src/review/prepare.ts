@@ -1,7 +1,7 @@
 import { logger } from "../logger";
 import { defaultRepoConfig, type RepoConfig } from "@codraoss/schema";
 import type { ReviewGitProvider, ReviewRuntime } from "../ports";
-import { getDiffFiles } from "./diff-cache";
+import { getReviewDiffFiles } from "./incremental";
 import type { RejectedExemplar } from "../prompts/file-review";
 import { type PersistedReviewJob, enqueueJobPhase } from "./phase-control";
 import {
@@ -116,7 +116,14 @@ export async function runPreparePhase(
   }
 
   const { maxFiles } = await env.settings.getReviewSettings();
-  const { files } = await getDiffFiles(env, job, github, config, maxFiles);
+  const { files } = await getReviewDiffFiles(
+    env,
+    job,
+    github,
+    config,
+    pr.head.sha,
+    maxFiles,
+  );
   await env.jobs.completePreparationStep(job.id, files.length);
   await env.jobs.heartbeatJobLease(job.id, leaseOwner, JOB_LEASE_SECONDS);
 
