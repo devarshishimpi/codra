@@ -106,6 +106,12 @@ export interface ReviewGitProvider {
     prNumber: number,
     body: string,
   ): Promise<unknown>;
+  /** Optional: lists recent top-level comments on a pull request / issue thread (used for reply idempotency). */
+  listIssueComments?(
+    owner: string,
+    repo: string,
+    prNumber: number,
+  ): Promise<Array<{ id: number; body: string }>>;
   removeIssueLabelsIfPresent(
     owner: string,
     repo: string,

@@ -80,6 +80,12 @@ export function normalizeGitHubWebhook(
         commentUser?.type === "Bot" ||
         (author ? author.toLowerCase().endsWith("[bot]") : false);
 
+      const rawCommentId = (icPayload.comment as { id?: unknown }).id;
+      const commentId =
+        typeof rawCommentId === "number" || typeof rawCommentId === "string"
+          ? rawCommentId
+          : undefined;
+
       return {
         eventName: "comment",
         payload: {
@@ -99,6 +105,7 @@ export function normalizeGitHubWebhook(
             isChangeRequest: !!icPayload.issue.pull_request,
           },
           comment: {
+            ...(commentId !== undefined ? { id: commentId } : {}),
             body: typeof icPayload.comment.body === "string" ? icPayload.comment.body : "",
             ...(author !== undefined ? { author } : {}),
             ...(commentUser !== null ? { isBot } : {}),

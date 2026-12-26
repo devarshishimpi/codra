@@ -5,6 +5,7 @@ import {
   defaultRepoConfig,
   jobDetailSchema,
   repoConfigSchema,
+  reviewCategories,
   type RepoConfig,
 } from "@codraoss/schema";
 import { getOrCreateRepository } from "./repositories";
@@ -348,37 +349,33 @@ export async function getJobDetail(env: DbEnv, jobId: string) {
   });
 }
 
+function normalizeFocusScope(focus?: readonly string[] | null): string[] | null {
+  if (!focus?.length) return null;
+  const unique = [...new Set(focus.map((c) => c.trim().toLowerCase()).filter(Boolean))].sort();
+  return unique.length === 0 || unique.length >= reviewCategories.length ? null : unique;
+}
+
 export async function findExistingJobForHead(
   env: DbEnv,
-  input: {
-    owner: string;
-    repo: string;
-    prNumber: number;
-    commitSha: string;
-    trigger: "auto" | "mention";
-  },
+  input: { owner: string; repo: string; prNumber: number; commitSha: string; trigger: "auto" | "mention"; focus?: readonly string[] | null },
 ) {
-  const [row] = await queryRows<JobRow>(
+  const scopeByFocus = input.trigger === "mention" && input.focus !== undefined;
+  const target = scopeByFocus ? normalizeFocusScope(input.focus) : null;
+  const rows = await queryRows<JobRow>(
     env,
-    `
-      SELECT j.*, r.owner, r.repo, r.installation_id
-      FROM jobs j
-      JOIN repositories r ON j.repository_id = r.id
-      WHERE r.owner = $1
-        AND r.repo = $2
-        AND j.pr_number = $3
-        AND j.commit_sha = $4
-        AND j.trigger = $5
-      ORDER BY j.created_at DESC
-      LIMIT 1
-    `,
-    [
-      input.owner, input.repo, input.prNumber,
-      hexToBytes(input.commitSha), input.trigger,
-    ],
+    `SELECT j.*, r.owner, r.repo, r.installation_id FROM jobs j JOIN repositories r ON j.repository_id = r.id
+     WHERE r.owner = $1 AND r.repo = $2 AND j.pr_number = $3 AND j.commit_sha = $4 AND j.trigger = $5
+     ORDER BY j.created_at DESC LIMIT $6`,
+    [input.owner, input.repo, input.prNumber, hexToBytes(input.commitSha), input.trigger, scopeByFocus ? 20 : 1],
   );
-
-  return row ? mapJob(row) : null;
+  if (!scopeByFocus) return rows[0] ? mapJob(rows[0]) : null;
+  for (const row of rows) {
+    const scope = normalizeFocusScope(parseJsonColumn<Partial<RepoConfig> | null>(row.config_snapshot, null)?.review?.focus);
+    if (scope === null || target === null ? scope === target : scope.length === target.length && scope.every((v, i) => v === target[i])) {
+      return mapJob(row);
+    }
+  }
+  return null;
 }
 
 // Re-export so imports use db/jobs.ts (respects vi.mock).

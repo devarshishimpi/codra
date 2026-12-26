@@ -21,7 +21,7 @@ export type CommentWebhookPayload = {
   installationId: string;
   repository: { owner: string; name: string };
   issue: { number: number; isChangeRequest: boolean };
-  comment: { body: string; author?: string; isBot?: boolean };
+  comment: { id?: number | string; body: string; author?: string; isBot?: boolean };
 };
 
 export type WebhookPayload =

@@ -408,6 +408,21 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     return c.json({ ok: true, ignored: true }, 202);
   }
 
+  if (needsInvalidCommandReply) {
+    const throttled = await c.env.deps.checkQuota?.({
+      action: "reviews.enqueue",
+      subject: {
+        installationId,
+        owner,
+        repo,
+      },
+    });
+    if (throttled && !throttled.allowed) {
+      // Deliberately 202, not 429: GitHub redelivers failed webhooks, so 4xx causes retry storms.
+      return c.json({ ok: true, ignored: true, reason: "quota_exceeded" }, 202);
+    }
+  }
+
   await c.env.deps.platform.enqueueReviewJob({
     deliveryId,
     eventName: canonicalEventName,

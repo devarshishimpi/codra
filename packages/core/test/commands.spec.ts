@@ -109,20 +109,50 @@ describe("parseReviewCommandText", () => {
     }
   });
 
-  it("strips fenced code, inline code, and blockquotes before matching", () => {
+  it("strips HTML comments, fenced code (incl. nested & unclosed), multi-line inline code, and blockquotes", () => {
     for (const body of [
       "```\n@codra-app review focus security\n```",
       "~~~\n@codra review focus\n~~~",
-      "Run `@codra-app review focus style` to try it",
+      "````md\n```\n@codra-app review focus security\n```\n@codra-app review focus bugs\n````",
+      "```\n@codra-app review focus security\nnever closed",
+      "<!-- @codra-app review focus security -->",
+      "<!-- unclosed @codra-app review focus bugs",
+      "Run `@codra-app\nreview focus style` to try it",
+      "Run ``@codra-app `review` focus security`` here",
       "> @codra-app review focus\nLooks good",
       "Thanks @codra\nReview looks great!",
       "Contact user@codra.dev",
     ]) {
       expect(parseReviewCommandText(body, opts), body).toEqual({ kind: "none" });
     }
-    expect(
-      parseReviewCommandText("> @codra-app review focus style\n@codra-app review focus security", opts),
-    ).toEqual({ kind: "focus", category: "security" });
+    expect(parseReviewCommandText("> @codra-app review focus style\n@codra-app review focus security", opts)).toEqual({ kind: "focus", category: "security" });
+    expect(parseReviewCommandText("<!-- note --> @codra-app review focus bugs", opts)).toEqual({ kind: "focus", category: "bugs" });
+  });
+
+  it("supports review please focus, multi-mention precedence, reply sanitization, and candidate dedup", () => {
+    expect(parseReviewCommandText("@codra-app review please focus security", opts)).toEqual({ kind: "focus", category: "security" });
+    expect(parseReviewCommandText("@codra review please focus", opts).kind).toBe("invalid");
+    expect(parseReviewCommandText("@codra review please focus style", opts).kind).toBe("invalid");
+
+    // Multi-mention precedence: focus > invalid > full
+    expect(parseReviewCommandText("Thanks @codra-app!\n@codra-app review focus performance", opts)).toEqual({ kind: "focus", category: "performance" });
+    const invalidWins = parseReviewCommandText("Thanks @codra-app!\n@codra-app review focus style", opts);
+    expect(invalidWins.kind).toBe("invalid");
+    const focusBeatsInvalid = parseReviewCommandText("@codra-app review focus bad\n@codra-app review focus quality", opts);
+    expect(focusBeatsInvalid).toEqual({ kind: "focus", category: "quality" });
+
+    // Sanitize newlines, control chars, backticks, and @mentions in echoed reply text
+    const ping = parseReviewCommandText("@codra-app review @everyone\x07\t@org/team", opts);
+    expect(ping.kind).toBe("invalid");
+    if (ping.kind === "invalid") {
+      expect(ping.message).not.toContain("@everyone");
+      expect(ping.message).not.toContain("@org/team");
+      expect(ping.message).not.toContain("\x07");
+      expect(ping.message).toContain("[at]everyone");
+    }
+
+    // Duplicate botUsername matching DEFAULT_MENTION_TRIGGER case-insensitively still works cleanly
+    expect(parseReviewCommandText("@CODRA-APP review focus bugs", { mentionTrigger: DEFAULT_MENTION_TRIGGER, botUsername: "CODRA-APP" })).toEqual({ kind: "focus", category: "bugs" });
   });
 });
 
@@ -187,6 +217,20 @@ describe("resolveQueuedJob review commands", () => {
     expect(customResult?.job.configSnapshot?.review.focus).toEqual(["bugs"]);
   });
 
+  const normalizeWithCommentId = (_eventName: string, payload: unknown) => {
+    const ic = payload as typeof MOCK_RAW_COMMENT;
+    return {
+      eventName: "comment" as const,
+      payload: {
+        action: "created" as const,
+        installationId: String(ic.installation.id),
+        repository: { owner: ic.repository.owner.login, name: ic.repository.name },
+        issue: { number: ic.issue.number, isChangeRequest: Boolean(ic.issue.pull_request) },
+        comment: { id: ic.comment.id, body: ic.comment.body },
+      },
+    };
+  };
+
   it("posts concise reply comment and skips job creation for invalid commands", async () => {
     const replies: Array<{ owner: string; repo: string; prNumber: number; body: string }> = [];
     let getPrCalls = 0;
@@ -195,7 +239,7 @@ describe("resolveQueuedJob review commands", () => {
       makeDelivery("d-cat", "@codra review focus style"),
     ]);
     const { runtime, recorded } = createInMemoryRuntime({
-      noDefaultJob: true, deliveries,
+      noDefaultJob: true, deliveries, normalizePayload: normalizeWithCommentId,
       githubClients: {
         forInstallation: () => ({
           getPullRequest: async () => { getPrCalls += 1; return MOCK_PR; },
@@ -215,7 +259,54 @@ describe("resolveQueuedJob review commands", () => {
     expect(replies[0]).toMatchObject({ owner: "acme", repo: "widgets", prNumber: 42 });
     expect(replies[0]?.body).toContain("Missing focus category");
     expect(replies[0]?.body).toContain("security, bugs, performance, correctness, quality");
+    expect(replies[0]?.body).toContain("<!-- codra-cmd-reply:101 -->");
     expect(replies[1]?.body).toContain("style");
+  });
+
+  it("skips duplicate invalid-command reply when idempotency marker already exists", async () => {
+    let createCalls = 0;
+    const deliveries = new Map<string, any>([makeDelivery("d-dup-reply", "@codra-app review focus style")]);
+    const { runtime, recorded } = createInMemoryRuntime({
+      noDefaultJob: true, deliveries, normalizePayload: normalizeWithCommentId,
+      githubClients: {
+        forInstallation: () => ({
+          getPullRequest: async () => MOCK_PR,
+          removeIssueLabelsIfPresent: async () => {},
+          listIssueComments: async () => [{ id: 500, body: "Earlier reply\n<!-- codra-cmd-reply:101 -->" }],
+          createIssueComment: async () => { createCalls += 1; },
+        }),
+      },
+    });
+    await expect(resolveQueuedJob(runtime, { deliveryId: "d-dup-reply", eventName: "issue_comment" })).resolves.toBeNull();
+    expect(createCalls).toBe(0);
+    expect(recorded.jobs.size).toBe(0);
+  });
+
+  it("scopes same-SHA mention deduplication by normalized focus", async () => {
+    const deliveries = new Map<string, any>([
+      makeDelivery("d-full", "@codra-app review"),
+      makeDelivery("d-sec-1", "@codra-app review focus security"),
+      makeDelivery("d-sec-live-dup", "@codra-app review focus SECURITY"),
+      makeDelivery("d-perf", "@codra-app review focus performance"),
+      makeDelivery("d-sec-after-superseded", "@codra-app review focus security"),
+    ]);
+    const { runtime, recorded } = createInMemoryRuntime({
+      noDefaultJob: true, deliveries,
+      githubClients: { forInstallation: () => ({ getPullRequest: async () => MOCK_PR, removeIssueLabelsIfPresent: async () => {} }) },
+    });
+
+    const fullJob = await resolveQueuedJob(runtime, { deliveryId: "d-full", eventName: "issue_comment" });
+    const secJob = await resolveQueuedJob(runtime, { deliveryId: "d-sec-1", eventName: "issue_comment" });
+    const secLiveDup = await resolveQueuedJob(runtime, { deliveryId: "d-sec-live-dup", eventName: "issue_comment" });
+    const perfJob = await resolveQueuedJob(runtime, { deliveryId: "d-perf", eventName: "issue_comment" });
+    const secAfter = await resolveQueuedJob(runtime, { deliveryId: "d-sec-after-superseded", eventName: "issue_comment" });
+
+    expect(fullJob?.job.id).not.toBe(secJob?.job.id);
+    expect(secLiveDup?.job.id).toBe(secJob?.job.id);
+    expect(secJob?.job.id).not.toBe(perfJob?.job.id);
+    // Superseded secJob matches normalized focus ["security"] and is skipped as terminal.
+    expect(secAfter).toBeNull();
+    expect(recorded.jobs.size).toBe(3);
   });
 
   it("handles reply failure, missing createIssueComment, and quoted/code-block invalid commands gracefully", async () => {

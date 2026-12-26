@@ -1,9 +1,11 @@
 import { dedupeFindings } from "../model-output";
 import { verifyFindings } from "../finding-gates";
-import type {
-  FindingDisposition,
-  ParsedReviewComment,
-  RepoConfig,
+import {
+  CLAIM_TYPE_CATEGORY,
+  reviewCategories,
+  type FindingDisposition,
+  type ParsedReviewComment,
+  type RepoConfig,
 } from "@codraoss/schema";
 import type { FileDiff } from "../diff";
 import type { PersistedReviewJob } from "./phase-control";
@@ -103,7 +105,21 @@ export async function applyFindingGates(params: {
     }
   };
 
+  const configuredFocus = config.review.focus ?? [];
+  const normalizedFocus = new Set(configuredFocus);
+  const hasFocusedSubset =
+    normalizedFocus.size > 0 && normalizedFocus.size < reviewCategories.length;
+
   let finalComments = reviewedComments.filter((c) => {
+    if (hasFocusedSubset) {
+      const category =
+        c.claimType && c.claimType !== "other"
+          ? CLAIM_TYPE_CATEGORY[c.claimType]
+          : c.category;
+      if (!normalizedFocus.has(category)) {
+        return false;
+      }
+    }
     const thresholds = thresholdsFor(c.path);
     if ((severityRanks[c.severity] ?? 4) > thresholds.minRank) {
       recordDisposition([c], "severity");

@@ -57,6 +57,7 @@ export {
 } from "./suggestions";
 
 export {
+  normalizeFocusScope,
   parseCommentReviewCommand,
   parseReviewCommandText,
   stripQuotedAndCode,
