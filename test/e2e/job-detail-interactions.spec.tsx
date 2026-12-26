@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { FileReviewRecord, JobDetail, ParsedReviewComment } from "@codraoss/schema";
@@ -203,8 +203,8 @@ describe("Job detail UI interactions (JSDOM)", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Severity" }));
     expect(screen.getByText("Failed files")).toBeDefined();
-    expect(screen.getAllByText("P1").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText("P2").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("P1")).toHaveLength(2);
+    expect(screen.getAllByText("P2")).toHaveLength(2);
     expect(screen.getByText("Missing authorization check")).toBeDefined();
     expect(screen.getByText("Minor naming suggestion")).toBeDefined();
 
@@ -340,15 +340,15 @@ describe("Job detail UI interactions (JSDOM)", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Stop review" }));
-    expect(screen.getByText("Stop this review?")).toBeDefined();
-    const stopBtns = screen.getAllByRole("button", { name: "Stop review" });
-    fireEvent.click(stopBtns[stopBtns.length - 1]);
+    const stopDialog = screen.getByRole("dialog");
+    expect(within(stopDialog).getByText("Stop this review?")).toBeDefined();
+    fireEvent.click(within(stopDialog).getByRole("button", { name: "Stop review" }));
     expect(onStop).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
-    expect(screen.getByText("Delete this job?")).toBeDefined();
-    const delBtns = screen.getAllByRole("button", { name: "Delete job" });
-    fireEvent.click(delBtns[delBtns.length - 1]);
+    const deleteDialog = screen.getByRole("dialog");
+    expect(within(deleteDialog).getByText("Delete this job?")).toBeDefined();
+    fireEvent.click(within(deleteDialog).getByRole("button", { name: "Delete job" }));
     expect(onDelete).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Re-run job" }));

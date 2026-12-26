@@ -19,6 +19,17 @@ const e2eCode = "codra-e2e-code";
 const runningJobId = "00000000-0000-4000-8000-000000000102";
 const multiFileJobId = "00000000-0000-4000-8000-000000000103";
 
+const firstSummaryJob: JobDetail = {
+  ...detailJob,
+  id: jobSummaries[0].id,
+  owner: jobSummaries[0].owner,
+  repo: jobSummaries[0].repo,
+  prNumber: jobSummaries[0].prNumber,
+  prTitle: jobSummaries[0].prTitle,
+  prAuthor: jobSummaries[0].prAuthor,
+  commitSha: jobSummaries[0].commitSha,
+};
+
 const runningJob: JobDetail = {
   ...detailJob,
   id: runningJobId,
@@ -93,12 +104,15 @@ function fulfillJson(route: Route, body: unknown, headers?: Record<string, strin
   return route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
 }
 
+// Note: auth/mock setup intentionally mirrors dashboard-flows.spec.ts to avoid modifying
+// existing specs in this PR; both can share a helper module in a follow-up.
 async function installApiMocks(page: Page, options: MockOptions = {}) {
   const repos = options.multipleRepos
     ? [structuredClone(repoFixture), structuredClone(secondaryRepoFixture)]
     : [structuredClone(repoFixture)];
   const jobsById: Record<string, JobDetail> = {
     [detailJobId]: detailJob,
+    [jobSummaries[0].id]: firstSummaryJob,
     [runningJobId]: runningJob,
     [multiFileJobId]: multiFileJob,
   };
@@ -132,7 +146,8 @@ async function installApiMocks(page: Page, options: MockOptions = {}) {
 
     const detailMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
     if (detailMatch && method === "GET") {
-      const target = jobsById[detailMatch[1]] ?? detailJob;
+      const target = jobsById[detailMatch[1]];
+      if (!target) return fulfillJson(route, { error: "Job not found" }, undefined, 404);
       return fulfillJson(route, { job: target }, { etag: `"e2e-${target.id}"` });
     }
     const diffsMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/diffs$/);
@@ -186,7 +201,7 @@ test.describe("Codra UI interactions", () => {
 
     await page.getByRole("link", { name: "Harden dashboard authorization" }).click();
     await expect(page).toHaveURL(new RegExp(`/jobs/${jobSummaries[0].id}$`));
-    await expect(page.getByRole("heading", { name: "Add account menu protections" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Harden dashboard authorization" })).toBeVisible();
 
     await page.getByRole("link", { name: "Jobs", exact: true }).click();
     await expect(page).toHaveURL(/\/jobs$/);
@@ -239,10 +254,12 @@ test.describe("Codra UI interactions", () => {
     await expect(overviewTab).toHaveAttribute("aria-selected", "true");
     await expect(filesTab).toHaveAttribute("aria-selected", "false");
 
-    await page.getByText("src/components/AccountMenu.tsx").first().click();
+    await page.locator("details > summary").filter({ hasText: "src/components/AccountMenu.tsx" }).click();
     await expect(page.getByText("Inline comments (1)")).toBeVisible();
     await page.getByRole("tab", { name: "Severity" }).click();
-    await expect(page.getByRole("article").getByText("P1", { exact: true }).first()).toBeVisible();
+    await expect(
+      page.getByRole("article").filter({ hasText: "Check authorization before opening the menu" }).locator(".severity-tag", { hasText: "P1" }),
+    ).toBeVisible();
 
     await filesTab.click();
     await expect(filesTab).toHaveAttribute("aria-selected", "true");
@@ -250,7 +267,10 @@ test.describe("Codra UI interactions", () => {
     await expect(page.getByText("if (!canOpen) return null;")).toBeVisible();
     await expect(page.getByText("if (!key) return false;")).toBeVisible();
 
-    await page.locator("label", { hasText: "Viewed" }).first().click();
+    const accountMenuPanel = page.locator("div.ui-panel").filter({
+      has: page.getByRole("button", { name: "Collapse diff for src/components/AccountMenu.tsx" }),
+    });
+    await accountMenuPanel.locator("label", { hasText: "Viewed" }).click();
     await expect(page.getByText("1 / 2 viewed")).toBeVisible();
     await expect(page.getByRole("progressbar", { name: "Files marked viewed" })).toHaveAttribute("aria-valuenow", "1");
 
@@ -277,12 +297,14 @@ test.describe("Codra UI interactions", () => {
     await expect(deleteDialog).toHaveCount(0);
     expect(deleteCalled).toBe(false);
 
-    const stopReq = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === `/api/jobs/${runningJobId}/stop`);
+    const stopRes = page.waitForResponse((res) => res.request().method() === "POST" && new URL(res.url()).pathname === `/api/jobs/${runningJobId}/stop`);
     await page.getByRole("button", { name: "Stop review" }).click();
     const stopDialog = page.getByRole("dialog");
     await expect(stopDialog.getByText("Stop this review?")).toBeVisible();
     await stopDialog.getByRole("button", { name: "Stop review" }).click();
-    await stopReq;
+    expect((await stopRes).status()).toBe(200);
+    await expect(stopDialog).toHaveCount(0);
+    await expect(page.getByRole("status").getByText("Review stopped")).toBeVisible();
   });
 
   test("searches repositories and switches to Recurring Findings tab", async ({ page }) => {
@@ -321,17 +343,25 @@ test.describe("Codra UI interactions", () => {
 
   test("refreshes dashboard data and toggles theme with persistence", async ({ page }) => {
     await openAuthenticatedPage(page, "/dashboard");
-    const statsRefresh = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/stats");
-    const jobsRefresh = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/jobs");
+    await expect(page.getByText("Total reviews")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Harden dashboard authorization" })).toBeVisible();
+
+    const statsRefresh = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/stats");
+    const jobsRefresh = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/jobs");
     await page.getByRole("button", { name: "Refresh" }).click();
-    await Promise.all([statsRefresh, jobsRefresh]);
+    const [statsRes, jobsRes] = await Promise.all([statsRefresh, jobsRefresh]);
+    expect(statsRes.status()).toBe(200);
+    expect(jobsRes.status()).toBe(200);
 
     const root = page.locator("html");
     const initialTheme = await root.getAttribute("data-theme");
-    await page.getByRole("button", { name: "Toggle theme" }).first().click();
+    await page.locator("aside").getByRole("button", { name: "Toggle theme" }).click();
     await expect.poll(() => root.getAttribute("data-theme")).not.toBe(initialTheme);
     const toggledTheme = await root.getAttribute("data-theme");
     expect(["light", "dark"]).toContain(toggledTheme);
     expect(await page.evaluate(() => localStorage.getItem("codra-theme"))).toBe(toggledTheme);
+
+    await page.reload();
+    await expect(root).toHaveAttribute("data-theme", toggledTheme!);
   });
 });

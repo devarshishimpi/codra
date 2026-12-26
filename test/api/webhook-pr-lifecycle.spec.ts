@@ -1,28 +1,20 @@
-import { createApiRouter } from "@codraoss/api";
-import { defaultRepoConfig, type RepoConfig } from "@codraoss/schema";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createApiRouter, type ApiRouterDeps } from "@codraoss/api";
+import { defaultRepoConfig, type JobSummary, type RepoConfig } from "@codraoss/schema";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMockPRWebhook, createTestEnv, uniqueName } from "../helpers";
 import { signPayload } from "../mocks/fixtures";
 
-interface StoredJob {
-  id: string;
-  installationId: string;
-  owner: string;
-  repo: string;
-  prNumber: number;
-  prTitle: string | null;
-  prAuthor: string | null;
-  commitSha: string;
+type EnvWithDeps = ReturnType<typeof createTestEnv> & { deps: ApiRouterDeps };
+
+type StoredJob = JobSummary & {
   baseSha: string;
-  trigger: string;
   headRef: string | null;
   baseRef: string | null;
-  status: string;
-  outcome: string | null;
-  revertedByPrNumber: number | null;
-  configSnapshot: RepoConfig | null;
-}
+};
 
+type InsertJobInput = Parameters<ApiRouterDeps["repositories"]["jobs"]["insertJob"]>[1];
+
+const NOW = "2026-11-18T10:00:00.000Z";
 const DEFAULT_LABELS = { p1: "codra:p1", p2: "codra:p2", p3: "codra:p3" };
 
 function createLifecycleHarness(options?: {
@@ -33,8 +25,8 @@ function createLifecycleHarness(options?: {
   const deliveries = new Set<string>();
   const jobs: StoredJob[] = [];
   const enqueued: Array<Record<string, unknown>> = [];
-  const baseEnv = createTestEnv();
-  const baseDeps = (baseEnv as any).deps;
+  const baseEnv = createTestEnv() as EnvWithDeps;
+  const baseDeps = baseEnv.deps;
   const parsedConfig: RepoConfig = options?.repoConfig ?? {
     ...defaultRepoConfig,
     review: { ...defaultRepoConfig.review },
@@ -73,23 +65,56 @@ function createLifecycleHarness(options?: {
         },
         jobs: {
           ...baseDeps.repositories.jobs,
-          findExistingJobForHead: vi.fn(async (_db: unknown, q: { owner: string; repo: string; prNumber: number; commitSha: string; trigger: string }) =>
+          findExistingJobForHead: vi.fn(async (_db: unknown, q: { owner: string; repo: string; prNumber: number; commitSha: string; trigger: "auto" | "mention" }) =>
             jobs.find((j) => j.owner === q.owner && j.repo === q.repo && j.prNumber === q.prNumber && j.commitSha === q.commitSha && j.trigger === q.trigger) ?? null,
           ),
-          insertJob: vi.fn(async (_db: unknown, input: Omit<StoredJob, "id" | "status" | "outcome" | "revertedByPrNumber">) => {
+          insertJob: vi.fn(async (_db: unknown, input: InsertJobInput) => {
             seq += 1;
-            const job: StoredJob = { id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`, ...input, status: "queued", outcome: null, revertedByPrNumber: null };
+            const job: StoredJob = {
+              id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+              owner: input.owner,
+              repo: input.repo,
+              installationId: input.installationId,
+              prNumber: input.prNumber,
+              prTitle: input.prTitle,
+              prAuthor: input.prAuthor,
+              commitSha: input.commitSha,
+              baseSha: input.baseSha,
+              headRef: input.headRef,
+              baseRef: input.baseRef,
+              trigger: input.trigger,
+              status: "queued",
+              verdict: null,
+              fileCount: 0,
+              commentCount: 0,
+              totalInputTokens: 0,
+              totalOutputTokens: 0,
+              createdAt: NOW,
+              updatedAt: NOW,
+              startedAt: null,
+              finishedAt: null,
+              errorMessage: null,
+              steps: [],
+              configSnapshot: input.configSnapshot ?? null,
+              reviewRound: 1,
+              outcome: null,
+              revertedByPrNumber: null,
+              revertedAt: null,
+            };
             jobs.push(job);
             return job;
           }),
-          supersedeOlderJobs: vi.fn(async (_db: unknown, q: { owner: string; repo: string; prNumber: number; newJobId: string }) => {
+          supersedeOlderJobs: vi.fn(async (_db: unknown, q: { installationId: string; owner: string; repo: string; prNumber: number; newJobId: string }) => {
+            let count = 0;
             for (const j of jobs) {
               if (j.owner === q.owner && j.repo === q.repo && j.prNumber === q.prNumber && j.id !== q.newJobId && (j.status === "queued" || j.status === "running")) {
                 j.status = "superseded";
+                count += 1;
               }
             }
+            return count;
           }),
-          findLatestDoneJobByCommitOrPrTitle: vi.fn(async (_db: unknown, q: { owner: string; repo: string; commitSha: string | null; prTitle: string | null }) => {
+          findLatestDoneJobByCommitOrPrTitle: vi.fn(async (_db: unknown, q: { repositoryId?: number; owner: string; repo: string; commitSha?: string | null; prTitle?: string | null }) => {
             for (let i = jobs.length - 1; i >= 0; i -= 1) {
               const j = jobs[i];
               if (j.owner !== q.owner || j.repo !== q.repo || j.status !== "done") continue;
@@ -142,9 +167,13 @@ describe("PR webhook lifecycle end-to-end (in-memory adapters)", () => {
     }) as typeof fetch;
   });
 
+  afterEach(() => {
+    const seen = githubRequests.splice(0, githubRequests.length);
+    expect(seen).toEqual([]);
+  });
+
   afterAll(() => {
     globalThis.fetch = originalFetch;
-    expect(githubRequests).toEqual([]);
   });
 
   it("validates required headers, HMAC signatures, and payload JSON", async () => {

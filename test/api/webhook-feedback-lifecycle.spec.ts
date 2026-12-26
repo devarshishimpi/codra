@@ -1,28 +1,21 @@
-import { createApiRouter } from "@codraoss/api";
+import { createApiRouter, type ApiRouterDeps } from "@codraoss/api";
+import type { CommentFeedbackInput } from "@codraoss/db/comment-feedback";
 import { describe, expect, it, vi } from "vitest";
 import { createTestEnv, uniqueName } from "../helpers";
 import { signPayload } from "../mocks/fixtures";
 
-interface FeedbackEntry {
-  repositoryId: number;
-  prNumber: number | null;
-  fingerprint: string;
-  anchorHash: string;
-  fingerprintV2: string | null;
-  githubCommentId: number;
-  outcome: string;
-}
+type EnvWithDeps = ReturnType<typeof createTestEnv> & { deps: ApiRouterDeps };
 
 function createFeedbackHarness(options?: {
   repositoryId?: number | null;
   failFeedback?: boolean;
 }) {
-  const feedbackEntries: FeedbackEntry[] = [];
+  const feedbackEntries: CommentFeedbackInput[] = [];
   const clearedResolved: Array<{ repositoryId: number; commentIds: number[] }> = [];
   const enqueued: Array<Record<string, unknown>> = [];
   const warnLogger = vi.fn();
-  const baseEnv = createTestEnv();
-  const baseDeps = (baseEnv as any).deps;
+  const baseEnv = createTestEnv() as EnvWithDeps;
+  const baseDeps = baseEnv.deps;
 
   const env = createTestEnv(
     {},
@@ -40,7 +33,7 @@ function createFeedbackHarness(options?: {
           ...baseDeps.repositories.webhookDeliveries,
           recordWebhookDelivery: vi.fn(async () => ({
             inserted: true,
-            repositoryId: options && "repositoryId" in options ? options.repositoryId : 101,
+            repositoryId: options && "repositoryId" in options ? (options.repositoryId ?? null) : 101,
           })),
         },
         commentFeedback: {
@@ -49,7 +42,7 @@ function createFeedbackHarness(options?: {
             if (options?.failFeedback) throw new Error("feedback storage unavailable");
             clearedResolved.push({ repositoryId, commentIds });
           }),
-          recordCommentFeedback: vi.fn(async (_db: unknown, entries: FeedbackEntry[]) => {
+          recordCommentFeedback: vi.fn(async (_db: unknown, entries: CommentFeedbackInput[]) => {
             if (options?.failFeedback) throw new Error("feedback storage unavailable");
             feedbackEntries.push(...entries);
             return entries.length;
