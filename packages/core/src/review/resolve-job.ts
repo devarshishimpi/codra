@@ -1,10 +1,15 @@
 import type { ReviewJobMessage } from "@codraoss/schema";
 import type {
   ChangeRequestWebhookPayload,
+  CommentWebhookPayload,
   WebhookPayload,
 } from "@codraoss/schema/webhook";
 import { logger } from "../logger";
 import type { ReviewRuntime } from "../ports";
+import {
+  normalizeFocusScope,
+  parseCommentReviewCommand,
+} from "./commands";
 import {
   type PersistedReviewJob,
   hasCompletedStep,
@@ -177,6 +182,64 @@ export async function resolveQueuedJob(
           [labels.p1, labels.p2, labels.p3],
         );
       }
+    } else if (eventName === "comment") {
+      const commentPayload = payload as CommentWebhookPayload;
+      const command = parseCommentReviewCommand({
+        payload: commentPayload,
+        botUsername: env.botUsername,
+        config: repoConfig.parsedJson,
+      });
+      if (command.kind === "invalid") {
+        const gh = env.githubClients.forInstallation(installationId);
+        const owner = commentPayload.repository.owner;
+        const repo = commentPayload.repository.name;
+        const prNumber = commentPayload.issue.number;
+        const commentId = commentPayload.comment.id;
+        const replyMarker =
+          commentId !== undefined && String(commentId).trim() !== ""
+            ? `<!-- codra-cmd-reply:${String(commentId).trim()} -->`
+            : null;
+        const replyBody = replyMarker
+          ? `${command.message}\n${replyMarker}`
+          : command.message;
+
+        if (typeof gh.createIssueComment === "function") {
+          if (replyMarker && typeof gh.listIssueComments === "function") {
+            try {
+              const existing = await gh.listIssueComments(owner, repo, prNumber);
+              if (
+                existing.some(
+                  (c) =>
+                    typeof c.body === "string" && c.body.includes(replyMarker),
+                )
+              ) {
+                logger.info(
+                  `Skipping duplicate invalid review command reply for ${owner}/${repo} PR #${prNumber} comment ${commentId}`,
+                );
+                return null;
+              }
+            } catch (error) {
+              logger.warn(
+                `Failed to check existing comments before invalid command reply for ${owner}/${repo} PR #${prNumber}`,
+                error instanceof Error ? error : new Error(String(error)),
+              );
+            }
+          }
+
+          try {
+            await gh.createIssueComment(owner, repo, prNumber, replyBody);
+          } catch (error) {
+            logger.warn(
+              `Failed to post invalid review command reply for ${owner}/${repo} PR #${prNumber}`,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+        } else {
+          logger.warn(
+            `Git provider does not support createIssueComment; skipping invalid review command reply for ${owner}/${repo} PR #${prNumber}`,
+          );
+        }
+      }
     }
     return null;
   }
@@ -200,6 +263,16 @@ export async function resolveQueuedJob(
     };
   }
 
+  const configSnapshot = resolved.focus?.length
+    ? {
+        ...repoConfig.parsedJson,
+        review: {
+          ...repoConfig.parsedJson.review,
+          focus: [...resolved.focus],
+        },
+      }
+    : repoConfig.parsedJson;
+
   const isSynchronize =
     eventName === "change_request" &&
     (payload as ChangeRequestWebhookPayload).action === "synchronize";
@@ -210,6 +283,9 @@ export async function resolveQueuedJob(
     prNumber: resolved.prNumber,
     commitSha: resolved.commitSha,
     trigger: resolved.trigger,
+    ...(resolved.trigger === "mention"
+      ? { focus: normalizeFocusScope(configSnapshot.review.focus) }
+      : {}),
   });
   if (duplicateJob) {
     if (duplicateJob.status === "queued" || duplicateJob.status === "running") {
@@ -253,7 +329,7 @@ export async function resolveQueuedJob(
     trigger: resolved.trigger,
     headRef: resolved.headRef,
     baseRef: resolved.baseRef,
-    configSnapshot: repoConfig.parsedJson,
+    configSnapshot,
   });
 
   await env.jobs.supersedeOlderJobs({

@@ -104,6 +104,39 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
 
 For a practical walkthrough of repository-specific review rules, see [AI code review tools for repo conventions](/blog/ai-code-review-custom-rules-repo-conventions). Dashboard `review.custom_rules` are stored in PostgreSQL; for in-repo instructions, Codra supports discovering `AGENTS.md` and `CODRA.md` files (other files such as `CONTRIBUTING.md` are not read).
 
+### PR Comment Review Commands
+
+When a pull request comment contains your repository's configured `review.mention_trigger` (default `@codra-app`), Codra parses commands on the same line after each mention. HTML comments (`<!-- ... -->`), fenced code blocks (including unclosed fences), inline code spans, and blockquotes (`>`) are ignored. When a comment mentions the trigger multiple times, an explicit `review focus <category>` command takes precedence over an invalid command, which takes precedence over a plain `review` or conversational mention.
+
+When `review.mention_trigger` is the default (`@codra-app`), Codra also recognizes `@codra review` and `@<BOT_USERNAME> review`. When you configure a custom `review.mention_trigger`, only that custom trigger is matched.
+
+| Comment form | Behavior |
+| --- | --- |
+| `<trigger>` (bare mention) | Starts a full review using the repository's configured `review.focus`. |
+| `<trigger> review` | Starts a full review. |
+| `<trigger> review please ...` | Preserves conversational requests and starts a full review. |
+| `<trigger> review focus <category>` | Starts a focused review with `review.focus` set to `[<category>]` (case-insensitive). Both the prompt and finding gates restrict output to that category. |
+| `<trigger> review please focus <category>` | Polite alias for `<trigger> review focus <category>`. |
+| `<trigger> review focus` (missing category) | Does not start a review; posts a concise reply with valid syntax and supported categories. |
+| `<trigger> review focus <unsupported>` | Does not start a review; posts a concise reply listing supported categories. |
+| `<trigger> review <unknown>` | Does not start a review; posts a concise reply with valid syntax and supported categories. |
+
+Supported `<category>` values match Codra's existing `review.focus` categories: `security`, `bugs`, `performance`, `correctness`, and `quality`.
+
+Normal conversational mentions that do not start with the `review` subcommand (for example `@codra-app can you take a look?`) continue to start a full review for backward compatibility.
+
+Invalid-command reply comments are subject to the webhook quota check (`reviews.enqueue`) before queueing and include a hidden `<!-- codra-cmd-reply:<commentId> -->` marker so retried worker deliveries do not post duplicate replies.
+
+#### Examples
+
+```text
+@codra-app
+@codra-app review
+@codra-app review focus security
+@codra review please focus performance
+!please-review review focus bugs
+```
+
 ### Repository Guidance Files (`AGENTS.md` and `CODRA.md`)
 
 Codra includes a folder-scoped repository guidance loader (`loadRepoGuidance`) for `AGENTS.md` and `CODRA.md` files in the repository tree (prompt integration is wired separately).

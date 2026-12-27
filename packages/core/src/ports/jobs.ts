@@ -73,6 +73,7 @@ export interface JobStore {
     prNumber: number;
     commitSha: string;
     trigger: "auto" | "mention";
+    focus?: readonly string[] | null;
   }): Promise<PersistedReviewJob | null>;
   findLatestDoneJobByCommitOrPrTitle(input: {
     repositoryId?: number;

@@ -1,5 +1,6 @@
 import {
   defaultRepoConfig,
+  reviewCategories,
   reviewSettingsSchema,
   type RepoConfig,
   type ReviewSettings,
@@ -46,10 +47,9 @@ export function makeJob(
     prNumber: 7, prTitle: "Add a retry", prAuthor: "octocat",
     commitSha: "a".repeat(40), previousCommitSha: null, trigger: "auto", status: "queued", verdict: null,
     fileCount: 0, commentCount: 0, totalInputTokens: 0, totalOutputTokens: 0,
-    createdAt: ISO, updatedAt: ISO, startedAt: null, finishedAt: null,
-    errorMessage: null, steps: [], checkRunId: null, configSnapshot: null,
-    ...overrides,
-    reviewRound: overrides.reviewRound ?? 1,
+        createdAt: ISO, updatedAt: ISO, startedAt: null, finishedAt: null,
+        errorMessage: null, steps: [], checkRunId: null, configSnapshot: null,
+        ...overrides, reviewRound: overrides.reviewRound ?? 1,
   };
 }
 
@@ -186,7 +186,19 @@ export function createInMemoryRuntime(
         recorded.jobs.set(newJob.id, newJob);
         return newJob;
       },
-      findExistingJobForHead: async () => null,
+      findExistingJobForHead: async (input) => {
+        if (input.trigger !== "mention" || input.focus === undefined) return null;
+        const norm = (f?: readonly string[] | null) => {
+          const u = [...new Set((f ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean))].sort();
+          return u.length === 0 || u.length >= reviewCategories.length ? null : u;
+        };
+        const target = norm(input.focus);
+        return [...recorded.jobs.values()].filter((j) => {
+          if (j.owner !== input.owner || j.repo !== input.repo || j.prNumber !== input.prNumber || j.commitSha !== input.commitSha || j.trigger !== input.trigger) return false;
+          const s = norm(j.configSnapshot?.review?.focus);
+          return s === null || target === null ? s === target : s.length === target.length && s.every((v, i) => v === target[i]);
+        }).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+      },
       findLatestDoneJobByCommitOrPrTitle: async (input) => {
         const done = [...recorded.jobs.values()]
           .filter((j) => j.status === "done" && j.owner === input.owner && j.repo === input.repo)

@@ -387,6 +387,21 @@ export class GitHubClient {
     return addIssueReaction(this.ctx(), owner, repo, issueNumber, content);
   }
 
+  async createIssueComment(owner: string, repo: string, issueNumber: number, body: string) {
+    return withRetry(`createIssueComment ${owner}/${repo}#${issueNumber}`, async () => {
+      const response = await this.requestAndCheck(`${repoApiPath(owner, repo)}/issues/${issueNumber}/comments`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body }),
+      });
+      return (await response.json()) as { id: number };
+    }, { retryServerErrors: false });
+  }
+  async listIssueComments(owner: string, repo: string, issueNumber: number) {
+    return withRetry(`listIssueComments ${owner}/${repo}#${issueNumber}`, async () => {
+      const response = await this.requestAndCheck(`${repoApiPath(owner, repo)}/issues/${issueNumber}/comments?per_page=100`);
+      return (await response.json()) as Array<{ id: number; body: string }>;
+    });
+  }
+
   async listIssueLabels(owner: string, repo: string, issueNumber: number) {
     return listIssueLabels(this.ctx(), owner, repo, issueNumber);
   }

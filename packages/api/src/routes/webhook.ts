@@ -1,13 +1,16 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { detectRevert } from "@codraoss/core";
+import { detectRevert, parseCommentReviewCommand } from "@codraoss/core";
 import {
   isFeedbackGitHubWebhookEvent,
   type FeedbackWebhookPayload,
   type GitHubReviewCommentPayload,
   type GitHubWebhookPayload,
 } from "@codraoss/schema/github";
-import type { ChangeRequestWebhookPayload } from "@codraoss/schema/webhook";
+import type {
+  ChangeRequestWebhookPayload,
+  CommentWebhookPayload,
+} from "@codraoss/schema/webhook";
 import type { ApiEnv } from "../ports";
 import { jsonError } from "../http";
 
@@ -386,14 +389,38 @@ export async function handleGitHubWebhook(c: Context<ApiEnv>) {
     return c.json({ ok: true, message: "queued" }, 202);
   }
 
-  // Only enqueue non-review events that still need worker-side cleanup (e.g., removing review labels on PR close).
+  // Only enqueue non-review events that still need worker-side cleanup (e.g., removing review labels on PR close)
+  // or invalid review command comments that need a reply from the worker.
   const needsCloseLabelCleanup =
     normalized.eventName === "change_request" &&
     normalized.payload?.action === "closed" &&
     repoConfig.parsedJson.review.labels !== false;
 
-  if (!needsCloseLabelCleanup) {
+  const needsInvalidCommandReply =
+    normalized.eventName === "comment" &&
+    parseCommentReviewCommand({
+      payload: normalized.payload as CommentWebhookPayload,
+      botUsername: c.env.BOT_USERNAME,
+      config: repoConfig.parsedJson,
+    }).kind === "invalid";
+
+  if (!needsCloseLabelCleanup && !needsInvalidCommandReply) {
     return c.json({ ok: true, ignored: true }, 202);
+  }
+
+  if (needsInvalidCommandReply) {
+    const throttled = await c.env.deps.checkQuota?.({
+      action: "reviews.enqueue",
+      subject: {
+        installationId,
+        owner,
+        repo,
+      },
+    });
+    if (throttled && !throttled.allowed) {
+      // Deliberately 202, not 429: GitHub redelivers failed webhooks, so 4xx causes retry storms.
+      return c.json({ ok: true, ignored: true, reason: "quota_exceeded" }, 202);
+    }
   }
 
   await c.env.deps.platform.enqueueReviewJob({

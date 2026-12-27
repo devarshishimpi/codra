@@ -1,4 +1,8 @@
-import { claimTypes, type RepoConfig } from "@codraoss/schema";
+import {
+  claimTypes,
+  reviewCategories,
+  type RepoConfig,
+} from "@codraoss/schema";
 import type { FileDiff } from "../diff";
 export type { ModelResponseSchema } from "../ports/model";
 import { getLanguageForFile } from "./languages";
@@ -216,6 +220,13 @@ function renderExemplars(
     "Findings a reviewer on THIS repository has already rejected. Do not report things like these:";
   return [heading, ...lines].join("\n");
 }
+function renderFocusDirective(config: RepoConfig["review"]): string | null {
+  if (!config.focus?.length) return null;
+  const unique = [...new Set(config.focus)].sort();
+  if (unique.length >= reviewCategories.length) return null;
+  return `Focused review categories: ${unique.join(", ")}. Report ONLY defects in these categories; ignore findings outside them.`;
+}
+
 function renderCustomRules(config: RepoConfig["review"]): string {
   const rules =
     config.custom_rules.length > 0
@@ -265,6 +276,7 @@ export function buildFileReviewPrompts(input: {
   const languageGuidelines = renderLanguageGuidelines(input.file.path);
 
   const exemplars = renderExemplars(input.rejectedExemplars);
+  const focusDirective = renderFocusDirective(input.config);
 
   const userPrompt = [
     intentBlock,
@@ -272,6 +284,7 @@ export function buildFileReviewPrompts(input: {
     `File path: ${input.file.path}`,
     languageGuidelines,
     `Custom rules:\n${rules}`,
+    ...(focusDirective ? [focusDirective] : []),
     ...(repoGuidanceBlock ? [repoGuidanceBlock] : []),
     "Review ONLY the diff shown below. You cannot see the rest of the file or repository - do not report something as undefined, unimported, unused, or missing just because it is not in the diff. If the diff note says it was truncated, do not infer issues from omitted lines.",
     "Line numbers: every diff line below is prefixed with two columns - the OLD file line number, then the NEW file line number. Always report `line` (and `line_range`) using the NEW (second, right-hand) number, and only ever cite a line that appears in the diff. For a removed line, cite the nearest NEW line number shown next to it.",
@@ -325,6 +338,7 @@ export function buildBatchReviewPrompts(input: {
 
   const intentBlock = renderIntentBlock(input);
   const exemplars = renderExemplars(input.rejectedExemplars);
+  const focusDirective = renderFocusDirective(input.config);
   const pathList = files.map((file) => `- ${file.path}`).join("\n");
 
   const fileBlocks = files.flatMap((file, index) => [
@@ -341,6 +355,7 @@ export function buildBatchReviewPrompts(input: {
     `You are reviewing ${files.length} files in ONE response. Return exactly ${files.length} entries in "files", one per path, in this order:\n${pathList}`,
     ...(uniformLanguage ? [renderLanguageGuidelines(files[0].path)] : []),
     renderCustomRules(input.config),
+    ...(focusDirective ? [focusDirective] : []),
     ...(repoGuidanceBlock ? [repoGuidanceBlock] : []),
     "Review ONLY the diffs shown below. You cannot see the rest of any file or the repository - do not report something as undefined, unimported, unused, or missing just because it is not in a diff. If a diff note says it was truncated, do not infer issues from omitted lines.",
     "File scoping: each finding belongs to exactly ONE file. Put it inside that file's entry in `files`, set that file's path in `absolute_file_path`, and quote evidence from that file's diff only. Never report a finding about one file inside another file's entry, and never quote a line from a different file. For any file with no defects, you MUST still include its entry in `files` with an empty \"findings\": [] array and overall_correctness set to \"patch is correct\".",
