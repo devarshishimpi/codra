@@ -21,7 +21,12 @@ export function incrementalDiffCacheKey(
   return `diff:${jobId}:${previousCommitSha}..${newHeadSha}`;
 }
 
-const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/i;
+export const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/i;
+
+export function isValidCommitSha(sha: string | null | undefined): boolean {
+  const normalized = sha?.trim() ?? "";
+  return Boolean(normalized) && COMMIT_SHA_RE.test(normalized);
+}
 
 async function getOrFetchCachedDiff(
   env: Pick<ReviewRuntime, "kv">,
@@ -102,7 +107,7 @@ export async function getIncrementalDiffFiles(
   if (!prevSha || !headSha) {
     throw new Error("Incremental diff requires non-empty commit SHAs");
   }
-  if (!COMMIT_SHA_RE.test(prevSha) || !COMMIT_SHA_RE.test(headSha)) {
+  if (!isValidCommitSha(prevSha) || !isValidCommitSha(headSha)) {
     throw new Error("Incremental diff requires valid hex commit SHAs");
   }
   if (prevSha.toLowerCase() === headSha.toLowerCase()) {

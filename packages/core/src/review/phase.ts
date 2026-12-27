@@ -8,7 +8,7 @@ import { budgetAwareFileLimit } from "./budget";
 import { narrowUnit, planReviewUnits } from "./pack";
 import { isUnifiedTopology } from "./model-gates";
 import { reviewAndPersistBin } from "./bin-runner";
-import { getDiffFiles } from "./diff-cache";
+import { getReviewDiffFiles } from "./incremental";
 import {
   changelogExcerptFromDiff,
   wantsFileContext,
@@ -76,7 +76,15 @@ export async function runReviewPhase(
     return failureModelProviderPromise;
   };
   const { concurrencyLevel, maxFiles } = await env.settings.getReviewSettings();
-  const { files } = await getDiffFiles(env, job, github, config, maxFiles);
+  const { files } = await getReviewDiffFiles(
+    env,
+    job,
+    github,
+    config,
+    pr.head.sha,
+    maxFiles,
+    { phase: "review" },
+  );
   const totalLineCount = files.reduce((sum, file) => sum + file.lineCount, 0);
   const changelogExcerpt = changelogExcerptFromDiff(files);
   const repoGuidance = await loadPhaseRepoGuidance(
