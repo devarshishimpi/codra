@@ -1,0 +1,231 @@
+<h2 id="overview">Overview</h2>
+
+Codra's sandbox execution module (`packages/core/src/sandbox`) defines a minimal, runtime-agnostic pluggable interface for running untrusted commands and isolated WebAssembly modules. It is designed to stay **free by default** and work identically across **Cloudflare Workers**, **Node.js 24**, and **Docker** deployments.
+
+No paid sandbox provider is required out of the box:
+
+- **Default free provider (`GitHubActionsSandboxProvider`)**: delegates execution to a target repository's `workflow_dispatch` runner on GitHub Actions using an injected API client interface.
+- **Optional free provider (`WasmSandboxProvider`)**: executes small, dependency-free WebAssembly modules using the standard `WebAssembly` API with deny-by-default imports and strict size/memory checks.
+- **Extensible registry (`SandboxRegistry`)**: lets operators register additional providers (such as Cloudflare Containers, E2B, or a private runner) without coupling core logic to any vendor SDK.
+
+<Note type="info">
+The sandbox module lives at <code>packages/core/src/sandbox</code> as a standalone foundation. It does not bundle Octokit, Node built-ins, or Cloudflare-only bindings, and it does not activate any workflow in <code>.github/workflows/</code> automatically.
+</Note>
+
+<h2 id="architecture">Architecture</h2>
+
+| Module | Export | Purpose |
+| --- | --- | --- |
+| `types.ts` | `SandboxProvider`, `SandboxExecutionRequest`, `SandboxExecutionResult`, `SandboxLimits`, `SandboxCapability`, `SandboxError` | Runtime-agnostic contract for all execution providers (scrubs error messages and causes). |
+| `scrub.ts` | `scrubSecrets`, `MAX_SCRUB_INPUT_CHARS` | Linear O(n) secret redaction (tokens, API keys, URL userinfo, closed and unclosed PEM blocks). |
+| `validation.ts` | `validateExecutionRequest`, `boundExecutionResult`, `truncateUtf8Bytes`, `isPlainObject`, `resolveLimits` | Strict untrusted-input validation, secret/hijack env blocking, null-prototype maps, UTF-8 byte truncation. |
+| `github-actions.ts` | `GitHubActionsSandboxProvider`, `GitHubActionsClient`, `validateWorkflowFileName`, `validateGitRef` | Default free execution provider delegating to `workflow_dispatch`. |
+| `wasm.ts` | `WasmSandboxProvider` | Optional in-runtime WebAssembly provider using standard `WebAssembly` APIs. |
+| `registry.ts` | `SandboxRegistry`, `createDefaultSandboxRegistry` | Provider registration, default selection (GitHub Actions when configured), and capability lookup. |
+
+<h2 id="runtime-compatibility">Runtime Compatibility</h2>
+
+| Capability | Cloudflare Workers (V8 Isolate) | Node.js 24 / Docker |
+| --- | --- | --- |
+| `GitHubActionsSandboxProvider` | Supported via injected HTTP/GitHub client | Supported via injected HTTP/GitHub client |
+| `WasmSandboxProvider` | Supported **only with a precompiled `WebAssembly.Module`** (dynamic `WebAssembly.compile()` of raw bytes is disallowed by the Workers embedder and throws `UNSUPPORTED_CAPABILITY`) | Supported with both raw `Uint8Array` bytes and precompiled `WebAssembly.Module` |
+| `validation.ts` & `registry.ts` | Supported (`TextEncoder`/`TextDecoder`, `AbortSignal`) | Supported (`TextEncoder`/`TextDecoder`, `AbortSignal`) |
+| `eval` / `new Function` / `child_process` | Never used | Never used |
+
+Because Codra runs on both Cloudflare Workers and Node/Docker, providers never import `node:child_process`, `node:fs`, or `cloudflare:*` modules inside `@codraoss/core`.
+
+<h2 id="threat-model">Threat Model &amp; Validation</h2>
+
+Every `SandboxExecutionRequest` is treated as untrusted input. The sandbox boundary itself is the security guarantee — validation provides defense in depth rather than relying on operator trust alone.
+
+- **Commands and arguments**: empty commands, ASCII control characters, null bytes (`\0`), and oversized values are rejected before dispatch.
+- **Working directory (`cwd`)**: must be a relative path without `..` traversal segments, leading slashes, Windows drive prefixes, or control characters.
+- **Environment variables**: keys must match `/^[A-Za-z_][A-Za-z0-9_]*$/` and `env`/`metadata` must be plain objects (validated into null-prototype maps; `__proto__`, `constructor`, and `prototype` are rejected). Secret-looking names (including camelCase variants like `githubToken`/`apiKey`, while allowing POSIX `PWD`) and loader/execution-hijack variables (`LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `PATH`, `HOME`, `GIT_SSH_COMMAND`, etc.) are **blocked by default** unless `allowSensitiveEnv: true` is explicitly set. An optional `allowedEnvKeys` allowlist can further restrict permitted keys.
+- **Bounded input &amp; output**: timeouts are strictly bounded between 100 ms and 15 minutes (`MIN_TIMEOUT_MS` / `MAX_TIMEOUT_MS`). Output strings are pre-capped before multi-pass regex scrubbing and UTF-8 encoding to prevent DoS, then truncated on valid UTF-8 character boundaries (default 64 KiB, hard cap 1 MiB) and flagged via `stdoutTruncated` / `stderrTruncated`.
+- **Secret scrubbing**: JWTs, `Bearer`/`Basic` headers, GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), AWS access keys (`AKIA`/`ASIA`), `sk-`/`sk-ant-` API keys, Google `AIza...` keys, Slack `xox...` tokens, URL userinfo credentials, and closed or unclosed PEM private key blocks (via linear O(n) scanning) are redacted from `stdout`, `stderr`, `externalUrl`, `SandboxError.message`, and `SandboxError.cause`.
+- **GitHub Actions safety**: `owner`, `repo`, `workflowFile` (basename `.yml`/`.yaml` only, no path separators), `ref` (rejects leading `-`, bare `@`, `/.hidden`, `.lock/`, `..`, `//`, `@{`), and serialized `workflow_dispatch` input size (default 65,535 bytes) are validated before calling the injected client. Request `metadata` can never redirect the configured target repo, workflow, or ref. Only conclusion `"success"` maps to `succeeded`; `"skipped"` and `"neutral"` are treated as non-passing. Polling and log fetches are raced against the remaining deadline and `AbortSignal`.
+- **WebAssembly isolation**:
+  - Accepts raw `Uint8Array` bytes (Node.js/Docker) or a precompiled `WebAssembly.Module` (required on Cloudflare Workers). Raw bytes must start with the WASM binary header and fit within `maxModuleBytes` (default 1 MiB).
+  - Imports are **denied by default** using own-property null-prototype lookups so prototype-chain keys (`constructor`, `__proto__`, `prototype`) can never resolve. Untrusted requests cannot inject arbitrary host functions; only exact `module.name` entries configured in `allowedImports` are permitted.
+  - The WASM memory section is parsed prior to instantiation so oversized initial/max memory declarations and shared memory (`flags & 0x02`) are rejected before allocation (default cap 16 MiB). All resolved imported memories and exported memories are re-checked both after instantiation and after invocation.
+  - Traps (`unreachable`, divide-by-zero, out-of-bounds access) are caught and returned as `status: "failed"` results; `bigint` return values are serialized cleanly to strings.
+
+<Note type="warn">
+In JavaScript runtimes (both V8 isolates in Cloudflare Workers and Node.js), un-instrumented <code>memory.grow</code> calls and tight synchronous loops inside a single WebAssembly function call cannot be preempted mid-call on the same thread. Timeout and <code>AbortSignal</code> handling covers compilation, instantiation, cancellation, and post-call completion. Never share mutable <code>WebAssembly.Memory</code> instances across untrusted runs, and use an isolated remote runner (such as GitHub Actions or an external container provider) for untrusted long-running workloads.
+</Note>
+
+<h2 id="usage">Usage</h2>
+
+```ts
+import {
+  createDefaultSandboxRegistry,
+  type GitHubActionsClient,
+  type SandboxProvider,
+} from "@codraoss/core/sandbox"; // Or relative import from packages/core/src/sandbox
+
+const githubClient: GitHubActionsClient = {
+  dispatchWorkflow: async (params) => {
+    // Call POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches
+    return { runId: 123456, htmlUrl: "https://github.com/org/repo/actions/runs/123456" };
+  },
+  getWorkflowRun: async (params) => {
+    // Call GET /repos/{owner}/{repo}/actions/runs/{run_id}
+    return { id: params.runId, status: "completed", conclusion: "success" };
+  },
+  cancelWorkflowRun: async (params) => {
+    // Optional: POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel
+  },
+  getRunLogs: async (params) => {
+    // Optional: fetch and return { stdout, stderr }
+    return { stdout: "ok\n", stderr: "" };
+  },
+};
+
+const registry = createDefaultSandboxRegistry({
+  githubActions: {
+    client: githubClient,
+    owner: "my-org",
+    repo: "my-repo",
+    workflowFile: "codra-sandbox.yml",
+    ref: "main",
+  },
+});
+
+// GitHub Actions is selected as the default provider when configured.
+const result = await registry.execute({
+  id: "job-42",
+  command: "npm",
+  args: ["test"],
+  limits: { timeoutMs: 120_000, maxStdoutBytes: 32_768 },
+});
+
+// Optionally register an external/paid provider (e.g. Cloudflare Containers or E2B).
+const customProvider: SandboxProvider = {
+  id: "e2b",
+  name: "E2B Sandbox",
+  capabilities: ["shell", "filesystem", "network"],
+  isAvailable: () => true,
+  execute: async (request) => {
+    throw new Error(`Not implemented for ${request.command}`);
+  },
+};
+registry.register(customProvider);
+```
+
+<h2 id="workflow-template">GitHub Actions Workflow Template</h2>
+
+Copy this template to `.github/workflows/codra-sandbox.yml` in a target repository if you want to opt into delegated GitHub Actions execution. It uses least-privilege permissions, reads inputs via environment variables rather than inline `${{ ... }}` shell interpolation, and enforces a strict job timeout.
+
+```yaml
+name: Codra Sandbox Execution
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Executable or command name to run"
+        required: true
+        type: string
+      args_json:
+        description: "JSON array of command arguments"
+        required: false
+        type: string
+        default: "[]"
+      cwd:
+        description: "Relative working directory"
+        required: false
+        type: string
+        default: "."
+      env_json:
+        description: "JSON object of non-sensitive environment variables"
+        required: false
+        type: string
+        default: "{}"
+      stdin:
+        description: "Optional stdin payload"
+        required: false
+        type: string
+        default: ""
+      timeout_ms:
+        description: "Execution timeout in milliseconds"
+        required: false
+        type: string
+        default: "60000"
+      correlation_id:
+        description: "Optional Codra correlation ID"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codra-sandbox-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  execute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run sandboxed command
+        shell: bash
+        env:
+          SANDBOX_COMMAND: ${{ inputs.command }}
+          SANDBOX_ARGS_JSON: ${{ inputs.args_json }}
+          SANDBOX_CWD: ${{ inputs.cwd }}
+          SANDBOX_ENV_JSON: ${{ inputs.env_json }}
+          SANDBOX_STDIN: ${{ inputs.stdin }}
+          SANDBOX_TIMEOUT_MS: ${{ inputs.timeout_ms }}
+          SANDBOX_CORRELATION_ID: ${{ inputs.correlation_id }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const command = process.env.SANDBOX_COMMAND;
+            const args = JSON.parse(process.env.SANDBOX_ARGS_JSON || "[]");
+            const relCwd = process.env.SANDBOX_CWD || ".";
+            const extraEnv = JSON.parse(process.env.SANDBOX_ENV_JSON || "{}");
+            const timeout = Math.min(Math.max(Number(process.env.SANDBOX_TIMEOUT_MS || 60000), 100), 900000);
+
+            const root = fs.realpathSync(process.cwd());
+            const cwd = fs.realpathSync(path.resolve(root, relCwd));
+            if (cwd !== root && !cwd.startsWith(root + path.sep)) {
+              console.error("Rejected cwd outside workspace");
+              process.exit(1);
+            }
+
+            const safeExtraEnv = Object.create(null);
+            for (const [k, v] of Object.entries(extraEnv)) {
+              if (k !== "PATH" && k !== "HOME" && k !== "LD_PRELOAD" && k !== "NODE_OPTIONS" && k !== "BASH_ENV") {
+                safeExtraEnv[k] = String(v);
+              }
+            }
+
+            const result = spawnSync(command, args, {
+              cwd,
+              input: process.env.SANDBOX_STDIN || undefined,
+              env: { ...safeExtraEnv, PATH: process.env.PATH, HOME: process.env.HOME },
+              encoding: "utf8",
+              timeout,
+              shell: false,
+            });
+
+            if (result.stdout) process.stdout.write(result.stdout);
+            if (result.stderr) process.stderr.write(result.stderr);
+            if (result.error) {
+              console.error(result.error.message);
+              process.exit(1);
+            }
+            process.exit(result.status ?? 1);
+          '
+```
