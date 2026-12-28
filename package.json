@@ -72,7 +72,7 @@
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
-    "vite": "^8.0.16",
+    "vite": "^8.4.4",
     "vitest": "^4.1.11",
     "wrangler": "^4.114.0"
   },
