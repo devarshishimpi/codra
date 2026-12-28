@@ -94,7 +94,7 @@ docker compose logs -f codra
 Pre-built multi-architecture images (`linux/amd64` and `linux/arm64`) are hosted on Docker Hub at [**devarshishimpi/codra**](https://hub.docker.com/r/devarshishimpi/codra):
 
 * `devarshishimpi/codra:latest`
-* `devarshishimpi/codra:0.10.0`
+* `devarshishimpi/codra:0.11.0`
 
 ### Running Directly with Docker CLI
 
@@ -128,7 +128,7 @@ docker build -f apps/node/Dockerfile -t devarshishimpi/codra:latest .
 docker buildx build --platform linux/amd64,linux/arm64 \
   -f apps/node/Dockerfile \
   -t devarshishimpi/codra:latest \
-  -t devarshishimpi/codra:0.10.0 \
+  -t devarshishimpi/codra:0.11.0 \
   --push .
 ```
 

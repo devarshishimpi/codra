@@ -52,7 +52,7 @@ function makeResponse(overrides: Partial<SetupChecksResponse> = {}): SetupChecks
 describe("Setup checks UI flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubGlobal("__APP_VERSION__", "0.10.0");
+    vi.stubGlobal("__APP_VERSION__", "0.11.0");
 
     vi.mocked(api.getUpdatesEmailStatus).mockResolvedValue({
       status: "subscribed",

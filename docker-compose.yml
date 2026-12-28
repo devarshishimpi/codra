@@ -7,7 +7,7 @@ services:
       context: .
       dockerfile: apps/node/Dockerfile
       tags:
-        - devarshishimpi/codra:0.10.0
+        - devarshishimpi/codra:0.11.0
         - devarshishimpi/codra:latest
     ports:
       - "${PORT:-3000}:3000"
