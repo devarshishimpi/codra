@@ -43,7 +43,7 @@ Cloudflare Workers AI does not use a dashboard API key or base URL. It runs thro
 
 <h2 id="repo-config">Repository Configuration</h2>
 
-Repository behavior is stored in your PostgreSQL database and can be edited from the dashboard. The config is validated against the schema in `src/shared/schema.ts`.
+Repository behavior is stored in your PostgreSQL database and can be edited from the dashboard. The config is validated against `repoConfigSchema` in `@codraoss/schema`.
 
 ### Default Config
 
@@ -61,13 +61,20 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
       "*.generated.*",
       "coverage/**"
     ],
-    "max_files": 15,
     "large_file_threshold_lines": 200,
     "max_diff_lines_per_file": 800,
-    "max_total_diff_chars": 150000,
+    "batch_small_files": true,
+    "max_comments": 5,
+    "review_breadth": 25,
+    "full_file_context": false,
+    "incremental": false,
+    "auto_resolve_threads": true,
+    "max_review_rounds": 3,
+    "convergence_action": "restrict",
+    "min_severity": "P2",
+    "min_confidence": 0.65,
     "focus": ["security", "bugs", "performance", "correctness", "quality"],
     "custom_rules": [],
-    "incremental": false,
     "labels": {
       "p1": "review: needs-attention",
       "p2": "review: approved",
@@ -75,9 +82,10 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
     }
   },
   "model": {
-    "main": "primary-review",
-    "fallbacks": ["fast-review", "cloudflare-native-review"],
-    "size_overrides": []
+    "main": null,
+    "fallbacks": [],
+    "size_overrides": [],
+    "secondary": null
   }
 }
 ```
@@ -90,10 +98,10 @@ Repository behavior is stored in your PostgreSQL database and can be edited from
 | `review.ignore_drafts` | Skips draft PRs when true. |
 | `review.mention_trigger` | String that triggers a review from PR issue comments, or false to disable. |
 | `review.skip_files` | Glob patterns excluded from review. Matched against file paths in the diff. |
-| `review.max_files` | Maximum number of files to review from a diff. |
+| `review.max_comments` | Maximum posted review comments per run (default `5`). |
 | `review.large_file_threshold_lines` | Threshold used by diff filtering and model selection decisions. |
 | `review.max_diff_lines_per_file` | Per-file diff size limit in lines. |
-| `review.max_total_diff_chars` | Whole-PR diff character budget. |
+| `review.review_breadth` | Internal candidate cap upstream of posting (default `25`). |
 | `review.focus` | Review categories used in prompts: security, bugs, performance, correctness, quality. |
 | `review.custom_rules` | Extra project-specific review instructions passed to the model. |
 | `review.incremental` | Opt-in flag, default `false`, for incremental reviews on `synchronize` events (review only what changed since the last reviewed commit). Unset or `false` keeps the current full-diff behavior; the flag is validated and stored now, and the incremental review path itself is tracked in the sibling issues. |

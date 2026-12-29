@@ -66,7 +66,7 @@ export const RULES: readonly Rule[] = [
     body:
       "`eval` and the `Function` constructor execute arbitrary strings as code. If any part of " +
       "that string can be influenced by input, this is remote code execution.",
-    triggers: ["eval(", "Function("],
+    triggers: ["eval", "Function"],
     pattern: /(?:^|[^.\w])eval\s*\(|new\s+Function\s*\(/,
     extensions: ts,
     enabled: true,
@@ -122,7 +122,7 @@ export const RULES: readonly Rule[] = [
     body:
       "This looks like a literal credential committed to the repository. If it is real, rotate it " +
       "and move it to a secret binding.",
-    triggers: ["sk-", "AIza", "ghp_", "AKIA"],
+    triggers: ["sk-", "AIza", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "AKIA"],
     pattern:
       /\b(?:sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})\b/,
     enabled: false,
